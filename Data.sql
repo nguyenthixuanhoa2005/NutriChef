@@ -1,28 +1,16 @@
 -- =======================================================
--- BƯỚC 1: DỌN DẸP DỮ LIỆU CŨ
 -- =======================================================
-DROP TABLE IF EXISTS
-    message_queue_log,
-    login_history,
-    audit_log,
-    recommendation_log,
-    user_preference,
-    favorite_meal_set,
-    meal_set_recipe,
-    meal_set,
-    rating,
-    favorite_recipe,
-    recipe_ingredient_map,
-    recipe,
-    ingredient,
-    user_premium_history,
-    payment,
-    premium_plan,
-    refresh_token,
-    user_role,
-    role,
-    app_user
-CASCADE;
+-- BƯỚC 1: LÀM SẠCH DỮ LIỆU SEED (GIỮ NGUYÊN CẤU TRÚC BẢNG)
+-- Chạy DB.sql trước để tạo schema, sau đó chạy file này.
+-- =======================================================
+BEGIN;
+TRUNCATE TABLE
+    user_premium_history, payment, refresh_token, user_role,
+    favorite_meal_set, meal_set_recipe, favorite_recipe, rating,
+    recipe_ingredient_map, meal_set, recipe, ingredient,
+    premium_plan, role, app_user
+RESTART IDENTITY CASCADE;
+-- =======================================================
 -- =======================================================
 -- BƯỚC 2: INSERT DATA
 -- =======================================================
@@ -247,7 +235,6 @@ VALUES
 ('Măng tươi', 'VEGETABLE', false, 'măng tươi'),
 ('Thì là', 'SPICE', true, 'thì là'),
 ('Tiêu', 'SPICE', true, 'hạt tiêu')
-('Cá', 'MEAT', true)  --id: 134
 ) AS v(name, type, is_common, keywords)
 WHERE NOT EXISTS (
 	SELECT 1
@@ -255,15 +242,14 @@ WHERE NOT EXISTS (
 	WHERE LOWER(i.name) = LOWER(v.name)
 );
 
-COMMIT;
-DELETE FROM ingredient
-WHERE name = 'Cá';
---DELETE FROM ingredient WHERE ingredient_id = 44;
 select * from ingredient;
 select *from recipe;
 
--- 7. RECIPE:-- cần bắt đkien trùng, chưa có id, tên món ch có trg list nguyên liệu
-
+-- 7. RECIPE: recipe_id tự sinh theo thứ tự INSERT (1..51).
+INSERT INTO recipe
+    (author_id, title, description, ingredients_json, steps_json,
+     dish_type, cooking_time, difficulty, total_calories)
+VALUES
 -- Món 1: ức gà luộc 
 (1, 'Ức gà', 'Món ức gà tươi ngon nhiều dinh dưỡng', 
 '[{"id": 1, "name": "Thịt gà ức", "qty": 500, "unit": "g"}, {"id": 23, "name": "Nước mắm", "qty": 30, "unit": "ml"}]'::JSONB,
@@ -396,12 +382,12 @@ select *from recipe;
 
 -- Món 27: Thịt bò hầm gừng  mắm tôm
 (1, 'Bò kho mắm tôm gừng', 'Món hầm đậm đà, lạ miệng', 
-'[{"id": 2, "name": "Thịt bò nạc", "qty": 500, "unit": "g"}, {"id": 36, "name": "Mắm tôm", "qty": 15, "unit": "ml"}, {"id": 20, "name": "Gừng", "qty": 1, "unit": "củ"}, {"id": 32, "name": "Đường", "qty": 10, "unit": "g"}]'::JSONB,
+'[{"id": 2, "name": "Thịt bò nạc", "qty": 500, "unit": "g"}, {"id": 36, "name": "Mắm tôm", "qty": 15, "unit": "ml"}, {"id": 20, "name": "Gừng", "qty": 1, "unit": "củ"}, {"id": 22, "name": "Đường", "qty": 10, "unit": "g"}]'::JSONB,
 '[{"step": 1, "content": "Thái bò miếng dày, ướp gừng và mắm tôm"}, {"step": 2, "content": "Xào săn bò rồi thêm nước ngập mặt thịt"}, {"step": 3, "content": "Hầm đến khi thịt mềm và nước sốt sánh lại"}, {"step": 4, "content": "Ăn kèm với bún tươi rất ngon"}]'::JSONB, 'MAIN_DISH', 60, 'HARD', 510),
 
 -- Món 28: Salad cà chua hành tây chanh đường
 (1, 'Salad hành tây cà chua', 'Món kèm chống ngán', 
-'[{"id": 17, "name": "Hành tây", "qty": 1, "unit": "củ"}, {"id": 13, "name": "Cà chua", "qty": 2, "unit": "quả"}, {"id": 43, "name": "Chanh", "qty": 1, "unit": "quả"}, {"id": 32, "name": "Đường", "qty": 15, "unit": "g"}]'::JSONB,
+'[{"id": 17, "name": "Hành tây", "qty": 1, "unit": "củ"}, {"id": 13, "name": "Cà chua", "qty": 2, "unit": "quả"}, {"id": 43, "name": "Chanh", "qty": 1, "unit": "quả"}, {"id": 22, "name": "Đường", "qty": 15, "unit": "g"}]'::JSONB,
 '[{"step": 1, "content": "Hành tây thái mỏng ngâm nước đá cho bớt hăng"}, {"step": 2, "content": "Cà chua thái lát"}, {"step": 3, "content": "Trộn hỗn hợp nước cốt chanh, đường"}, {"step": 4, "content": "Đổ vào rau củ trộn đều"}]'::JSONB, 'APPETIZER', 10, 'EASY', 120),
 
 -- Món 29: Ức gà rang gừng mắm
@@ -411,12 +397,12 @@ select *from recipe;
 
 -- Món 30: Bún đậu mắm tôm chanh đường
 (1, 'Bún đậu mắm tôm đầy đủ', 'Nâng cấp từ món bún đậu cơ bản', 
-'[{"id": 40, "name": "Bún tươi", "qty": 500, "unit": "g"}, {"id": 7, "name": "Đậu phụ", "qty": 4, "unit": "miếng"}, {"id": 36, "name": "Mắm tôm", "qty": 20, "unit": "ml"}, {"id": 43, "name": "Chanh", "qty": 1, "unit": "quả"}, {"id": 32, "name": "Đường", "qty": 10, "unit": "g"}]'::JSONB,
+'[{"id": 40, "name": "Bún tươi", "qty": 500, "unit": "g"}, {"id": 7, "name": "Đậu phụ", "qty": 4, "unit": "miếng"}, {"id": 36, "name": "Mắm tôm", "qty": 20, "unit": "ml"}, {"id": 43, "name": "Chanh", "qty": 1, "unit": "quả"}, {"id": 22, "name": "Đường", "qty": 10, "unit": "g"}]'::JSONB,
 '[{"step": 1, "content": "Rán đậu phụ vàng giòn"}, {"step": 2, "content": "Pha mắm tôm với đường và nước cốt chanh, đánh bông lên"}, {"step": 3, "content": "Cắt bún và đậu ra đĩa"}, {"step": 4, "content": "Chấm kèm mắm tôm đã pha"}]'::JSONB, 'MAIN_DISH', 15, 'EASY', 450),
 
 -- Món 31: Ức gà kho sả ớt
 (1, 'Ức gà kho sả ớt', 'Món ăn đậm đà, cay nồng bắt cơm', 
-'[{"id": 1, "name": "Thịt gà ức", "qty": 400, "unit": "g"}, {"id": 31, "name": "Sả tươi", "qty": 3, "unit": "củ"}, {"id": 31, "name": "Ớt", "qty": 2, "unit": "quả"}, {"id": 23, "name": "Nước mắm", "qty": 20, "unit": "ml"}]'::JSONB,
+'[{"id": 1, "name": "Thịt gà ức", "qty": 400, "unit": "g"}, {"id": 31, "name": "Sả tươi", "qty": 3, "unit": "củ"}, {"id": 19, "name": "Ớt", "qty": 2, "unit": "quả"}, {"id": 23, "name": "Nước mắm", "qty": 20, "unit": "ml"}]'::JSONB,
 '[{"step": 1, "content": "Gà thái miếng vừa ăn, sả và ớt băm nhỏ"}, {"step": 2, "content": "Phi thơm sả ớt với dầu ăn"}, {"step": 3, "content": "Cho gà vào xào săn, nêm mắm và chút đường"}, {"step": 4, "content": "Kho lửa nhỏ đến khi gà thấm vị và khô lại"}]'::JSONB, 'MAIN_DISH', 25, 'EASY', 320),
 
 -- Món 32: Cá hồi sốt tiêu đen
@@ -436,7 +422,7 @@ select *from recipe;
 
 -- Món 35: Đậu phụ xào sả ớt
 (1, 'Đậu phụ xào sả ớt', 'Món chay bình dân nhưng đậm đà', 
-'[{"id": 7, "name": "Đậu phụ", "qty": 4, "unit": "miếng"}, {"id": 19, "name": "Sả", "qty": 3, "unit": "củ"}, {"id": 31, "name": "Ớt", "qty": 1, "unit": "quả"}, {"id": 23, "name": "Nước mắm", "qty": 15, "unit": "ml"}]'::JSONB,
+'[{"id": 7, "name": "Đậu phụ", "qty": 4, "unit": "miếng"}, {"id": 31, "name": "Sả tươi", "qty": 3, "unit": "củ"}, {"id": 19, "name": "Ớt", "qty": 1, "unit": "quả"}, {"id": 23, "name": "Nước mắm", "qty": 15, "unit": "ml"}]'::JSONB,
 '[{"step": 1, "content": "Đậu phụ thái miếng nhỏ, rán vàng"}, {"step": 2, "content": "Băm nhỏ sả ớt và phi thơm"}, {"step": 3, "content": "Cho đậu đã rán vào đảo cùng sả ớt và mắm"}, {"step": 4, "content": "Đảo đến khi đậu thấm gia vị"}]'::JSONB, 'SIDE_DISH', 20, 'EASY', 220),
 
 -- Món 36: Trứng chiên sả
@@ -481,7 +467,7 @@ select *from recipe;
 
 -- Món 44: Salad cà rốt chanh đường mắm tôm (Kiểu nộm)
 (1, 'Nộm cà rốt mắm tôm', 'Vị chua cay mặn ngọt đặc trưng', 
-'[{"id": 12, "name": "Cà rốt", "qty": 2, "unit": "củ"}, {"id": 36, "name": "Mắm tôm", "qty": 10, "unit": "ml"}, {"id": 43, "name": "Chanh", "qty": 1, "unit": "quả"}, {"id": 32, "name": "Đường", "qty": 15, "unit": "g"}]'::JSONB,
+'[{"id": 12, "name": "Cà rốt", "qty": 2, "unit": "củ"}, {"id": 36, "name": "Mắm tôm", "qty": 10, "unit": "ml"}, {"id": 43, "name": "Chanh", "qty": 1, "unit": "quả"}, {"id": 22, "name": "Đường", "qty": 15, "unit": "g"}]'::JSONB,
 '[{"step": 1, "content": "Cà rốt bào sợi, bóp muối rồi rửa sạch, để ráo"}, {"step": 2, "content": "Pha sốt trộn: mắm tôm, cốt chanh, đường và ớt"}, {"step": 3, "content": "Trộn sốt vào cà rốt và để thấm 10 phút"}]'::JSONB, 'APPETIZER', 15, 'MEDIUM', 110),
 
 -- Món 45: Canh ức gà hầm cà chua hành lá
@@ -496,12 +482,12 @@ select *from recipe;
 
 -- Món 47: Đậu phụ sốt sả ớt mắm tôm
 (1, 'Đậu phụ sốt mắm tôm sả', 'Hương vị bùng nổ, rất bắt cơm', 
-'[{"id": 7, "name": "Đậu phụ", "qty": 4, "unit": "miếng"}, {"id": 36, "name": "Mắm tôm", "qty": 20, "unit": "ml"}, {"id": 31, "name": "Sả tươi ", "qty": 2, "unit": "củ"}, {"id": 19, "name": "Ớt", "qty": 1, "unit": "quả"}]'::JSONB,
+'[{"id": 7, "name": "Đậu phụ", "qty": 4, "unit": "miếng"}, {"id": 36, "name": "Mắm tôm", "qty": 20, "unit": "ml"}, {"id": 31, "name": "Sả tươi", "qty": 2, "unit": "củ"}, {"id": 19, "name": "Ớt", "qty": 1, "unit": "quả"}]'::JSONB,
 '[{"step": 1, "content": "Đậu phụ rán vàng các mặt"}, {"step": 2, "content": "Phi thơm sả ớt, cho mắm tôm vào đun sôi nhẹ"}, {"step": 3, "content": "Cho đậu đã rán vào đảo đều cho thấm sốt"}]'::JSONB, 'MAIN_DISH', 15, 'EASY', 240),
 
 -- Món 48: Bò hầm cà rốt tiêu đen (Nấu kỹ)
 (1, 'Bò sốt tiêu cà rốt', 'Thịt bò mềm nhừ, vị tiêu cay ấm', 
-'[{"id": 2, "name": "Thịt bò nạc", "qty": 500, "unit": "g"}, {"id": 12, "name": "Cà rốt", "qty": 2, "unit": "củ"}, {"id": 129, "name": "Tiêu", "qty": 10, "unit": "g"}, {"id": 32, "name": "Đường", "qty": 10, "unit": "g"}]'::JSONB,
+'[{"id": 2, "name": "Thịt bò nạc", "qty": 500, "unit": "g"}, {"id": 12, "name": "Cà rốt", "qty": 2, "unit": "củ"}, {"id": 129, "name": "Tiêu", "qty": 10, "unit": "g"}, {"id": 22, "name": "Đường", "qty": 10, "unit": "g"}]'::JSONB,
 '[{"step": 1, "content": "Bò cắt miếng vuông, ướp với nhiều tiêu và đường"}, {"step": 2, "content": "Xào săn bò rồi hầm cùng cà rốt trong nồi áp suất hoặc 1 tiếng bếp thường"}, {"step": 3, "content": "Nêm mắm muối vừa ăn khi bò đã mềm"}]'::JSONB, 'MAIN_DISH', 60, 'HARD', 490),
 
 -- Món 49: Trứng xào cà chua hành tây
@@ -513,9 +499,9 @@ select *from recipe;
 (1, 'Nước thanh lọc chanh sả gừng', 'Thức uống tốt cho sức khỏe mỗi sáng', 
 '[{"id": 43, "name": "Chanh", "qty": 1, "unit": "quả"}, {"id": 31, "name": "Sả tươi", "qty": 2, "unit": "củ"}, {"id": 20, "name": "Gừng", "qty": 1, "unit": "củ"}, {"id": 22, "name": "Đường", "qty": 30, "unit": "g"}]'::JSONB,
 '[{"step": 1, "content": "Đun sôi sả và gừng với 500ml nước trong 10 phút"}, {"step": 2, "content": "Để nguội bớt rồi pha đường và vắt chanh"}, {"step": 3, "content": "Dùng nóng hoặc thêm đá đều ngon"}]'::JSONB, 'DRINK', 15, 'EASY', 120),
---Món id 56: Cá kho gừng
+-- Món 51: Cá kho gừng
 (1, 'Cá kho gừng', 'Món cá kho mang nhiều dinh dưỡng cho ngày mới', 
-'[{"id": 20, "name": "Gừng", "qty": 3, "unit": "g"}, {"id": 134, "name": "Cá", "qty": 1, "unit": "con"}, {"id": 23, "name": "Nước mắm", "qty": 30, "unit": "ml"}]'::JSONB,
+'[{"id": 20, "name": "Gừng", "qty": 3, "unit": "g"}, {"id": 81, "name": "Cá", "qty": 1, "unit": "con"}, {"id": 23, "name": "Nước mắm", "qty": 30, "unit": "ml"}]'::JSONB,
 '[{"step": 1, "content": "Làm sạch cá qua nước"}, {"step": 2, "content": "Sơ chế bằng dao mổ"}, {"step": 3, "content": "Rửa sạch lại với nước" }, {"step": 4, "content": "Cho cá vào đun kèm với mắm và gừng"}, {"step": 5, "content": "Đun lửa nhỏ 20 phút"}]'::JSONB, 'MAIN_DISH', 40, 'EASY', 350);
 
 
@@ -525,59 +511,26 @@ select * from ingredient;
 UPDATE recipe SET status = 'PENDING' WHERE recipe_id IN (49, 50);
 --TESST
 
---Map du lieu cac mon an va nguyen lieu
-INSERT INTO recipe_ingredient_map (recipe_id, ingredient_id) VALUES 
-(1,1), (1,23), -- Món 1
-(2,2), (2,17), (2,23), -- Món 2
-(3,2), (3,20), (3, 23),         -- Món 3
-(4,42), (4,30), (4,21) ,        -- Món 4
-(5,4), (5,43), (5, 24)  ,      -- Món 5
-(6,2), (6,12), (6, 21)   ,      -- Món 6
-(7,12), (7,43),        -- Món 7
-(8,43), (8,20),        -- Món 8
-(9,7), (9, 24),               -- Món 9
-(10,7), (10,24), (10, 36), (10, 40),      -- Món 10
-(11, 1), (11,12), (11, 43),
-(12,2), (12, 17) ,(12, 13), (12,23),
-(13, 7), (13, 30), (13, 24),
-(14, 42), (14, 13), (14, 21),(14, 30),
-(15, 4), (15, 20), (15, 24), (15, 23),
-(16, 40), (16, 2), (16, 17), (16, 24),
-(17, 42), (17, 30), (17, 21),
-(18, 4), (18, 13),(18, 20), (18, 30),
-(19, 7),(19, 12),(19, 21),
-(20, 1),(20, 43),(20, 20), (20, 24),
-(21, 1), (21, 36),(21, 20), (21, 22),
-(22, 4),(22, 20), (22, 23), (22, 30), (22, 129),
-(23, 40), (23, 2),(23, 17), (23, 24), (23, 23),(23, 22),  
-(24, 7), (24, 30), (24, 23), (24, 24),
-(25, 4), (25, 43), (25, 13), (25, 12),
-(26, 42),(26, 7), (26, 30), (26, 21), (26, 129),
-(27, 2), (27, 36), (27, 20), (27, 32),
-(28, 17), (28, 13), (28, 43), (28,32),
-(29, 1), (29, 20), (29, 23), (29, 24),
-(30, 40), (30, 7), (30, 36), (30, 43), (30, 32),
-(31, 1),(31, 31), (31, 30), (31, 23),
-(32, 4), (32, 129), (32, 23), (32, 24),
-(33, 40), (33, 2), (33, 36), (33, 43),
-(34, 2), (34, 31), (34, 20), (34, 21),
-(35, 7), (35, 19), (35, 31), (35, 23),
-(36, 42), (36, 31), (36, 30), (36, 21),
-(37, 4), (37, 43), (37, 19), (37, 31),
-(38, 1), (38, 12), (38, 129), (38, 21),
-(39, 40), (39, 30), (39, 23), (39, 24),
-(40, 2),(40, 31), (40, 19), (40, 23),
-(41, 4),(41, 40), (41, 31), (41, 19), (41, 23),
-(42, 42),(42, 7), (42, 13), (42, 21),
-(43, 2), (43, 20), (43, 31), (43, 129), (43, 24),
-(44, 12), (44, 36), (44, 43), (44, 32),
-(45, 1), (45, 13), (45, 30), (45, 21),
-(46, 4),(46, 40), (46, 43), (46, 23),
-(47, 7), (47, 36), (47, 19), (47, 31),
-(48, 2), (48, 12), (48, 129), (48, 32),
-(49, 42), (49, 13), (49, 17), (49, 21),
-(50, 43), (50, 31), (50, 20), (50, 22), 
-(56, 20), (56, 134), (56, 23); --Món 56
+-- Tạo mapping trực tiếp từ ingredients_json để ID luôn khớp dữ liệu công thức.
+INSERT INTO recipe_ingredient_map (recipe_id, ingredient_id)
+SELECT r.recipe_id, (item->>'id')::INT
+FROM recipe r
+CROSS JOIN LATERAL jsonb_array_elements(r.ingredients_json) AS item
+ON CONFLICT (recipe_id, ingredient_id) DO NOTHING;
+
+-- Kiểm tra nhanh mapping: mọi ingredient_id đều phải tồn tại.
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1
+        FROM recipe r
+        CROSS JOIN LATERAL jsonb_array_elements(r.ingredients_json) AS item
+        LEFT JOIN ingredient i ON i.ingredient_id = (item->>'id')::INT
+        WHERE i.ingredient_id IS NULL
+    ) THEN
+        RAISE EXCEPTION 'ingredients_json đang tham chiếu ingredient_id không tồn tại';
+    END IF;
+END $$;
 
 select * from recipe_ingredient_map;
 -- 10. MEAL SET
@@ -687,8 +640,7 @@ INSERT INTO rating (user_id, recipe_id, score, comment) VALUES
 -- 13. FAVORITE RECIPE
 INSERT INTO favorite_recipe (user_id, recipe_id) VALUES
 (1, 1), (1, 2), (2, 3), (2, 4), (3, 5), (3, 6), (4, 7), (4, 8), (5, 9), (5, 10),
-(6, 1), (6, 2), (7, 2), (7, 3), (8, 1), (8, 3), (9, 3), (9, 9), (10, 1), (10, 2)
-
+(6, 1), (6, 2), (7, 2), (7, 3), (8, 1), (8, 3), (9, 3), (9, 9), (10, 1), (10, 2);
 
 -- 14. PAYMENT
 INSERT INTO payment (user_id, plan_id, amount, internal_reference, transaction_code, status, paid_at) VALUES        
@@ -729,3 +681,16 @@ SELECT p.payment_id,
      FROM payment p
      JOIN app_user u ON p.user_id = u.user_id
    ORDER BY p.create_at DESC;
+
+-- Kiểm tra khóa ngoại và số lượng dữ liệu seed trước khi hoàn tất.
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM recipe_ingredient_map rim LEFT JOIN recipe r ON r.recipe_id = rim.recipe_id LEFT JOIN ingredient i ON i.ingredient_id = rim.ingredient_id WHERE r.recipe_id IS NULL OR i.ingredient_id IS NULL) THEN
+        RAISE EXCEPTION 'Mapping recipe_ingredient_map không hợp lệ';
+    END IF;
+    IF EXISTS (SELECT 1 FROM meal_set_recipe msr LEFT JOIN meal_set ms ON ms.meal_set_id = msr.meal_set_id LEFT JOIN recipe r ON r.recipe_id = msr.recipe_id WHERE ms.meal_set_id IS NULL OR r.recipe_id IS NULL) THEN
+        RAISE EXCEPTION 'Mapping meal_set_recipe không hợp lệ';
+    END IF;
+END $$;
+
+COMMIT;

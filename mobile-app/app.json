@@ -31,12 +31,16 @@
       "auth": {
         "google": {
           "expoClientId": "706730754599-vlkeh2iin93jbosk4s102strl19k95kr.apps.googleusercontent.com",
-          "iosClientId": "", 
+          "iosClientId": "",
           "androidClientId": "",
           "webClientId": "706730754599-vlkeh2iin93jbosk4s102strl19k95kr.apps.googleusercontent.com",
           "redirectUri": "https://auth.expo.io/@nguyenthixuanhoa/AppGoiY"
         }
       }
-    }
+    },
+    "plugins": [
+      "expo-status-bar",
+      "expo-web-browser"
+    ]
   }
 }

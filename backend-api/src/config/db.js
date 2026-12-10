@@ -1,5 +1,4 @@
 const { Pool } = require('pg');
-require('dotenv').config();
 
 const dbUser = String(process.env.DB_USER || '').trim();
 const dbHost = String(process.env.DB_HOST || 'localhost').trim();

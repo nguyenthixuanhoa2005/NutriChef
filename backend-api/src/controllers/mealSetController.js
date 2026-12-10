@@ -1,12 +1,10 @@
 'use strict';
 
-const db = require('../config/db');
+const { prisma, normalizePrismaResult } = require('../config/db');
 const { updateAchievementProgress } = require('../services/achievementService');
 
 // POST /api/meal-sets/favorite
 const saveFavoriteMealSet = async (req, res) => {
-    const client = await db.getClient();
-
     try {
         const {
             name,
@@ -45,118 +43,138 @@ const saveFavoriteMealSet = async (req, res) => {
             ? Math.max(0, Math.round(targetCaloriesValue * 100) / 100)
             : null;
 
-        await client.query('BEGIN');
+        const txResult = await prisma.$transaction(async (tx) => {
+            const matchedCount = await tx.recipe.count({
+                where: {
+                    recipe_id: { in: normalizedRecipeIds },
+                },
+            });
 
-        const recipeExistResult = await client.query(
-            `SELECT COUNT(*)::int AS matched_count
-             FROM recipe
-             WHERE recipe_id = ANY($1::int[])`,
-            [normalizedRecipeIds]
-        );
+            if (matchedCount !== normalizedRecipeIds.length) {
+                return { errorStatus: 400, errorMessage: 'Có món ăn không tồn tại trong hệ thống' };
+            }
 
-        if (Number(recipeExistResult.rows[0]?.matched_count || 0) !== normalizedRecipeIds.length) {
-            await client.query('ROLLBACK');
-            return res.status(400).json({
+            const createdMealSet = await tx.meal_set.create({
+                data: {
+                    name: String(name || '').trim() || 'Mâm cơm yêu thích',
+                    target_calories: sanitizedTargetCalories,
+                    meal_type: String(mealType || '').trim() || null,
+                    user_id: req.authUser.user_id,
+                    image_url: String(imageUrl || '').trim() || null,
+                    goal_type: dbGoalType,
+                },
+                select: { meal_set_id: true },
+            });
+
+            const mealSetId = createdMealSet.meal_set_id;
+
+            await tx.meal_set_recipe.createMany({
+                data: normalizedRecipeIds.map((recipeId) => ({
+                    meal_set_id: mealSetId,
+                    recipe_id: recipeId,
+                })),
+                skipDuplicates: true,
+            });
+
+            await tx.favorite_meal_set.upsert({
+                where: {
+                    user_id_meal_set_id: {
+                        user_id: req.authUser.user_id,
+                        meal_set_id: mealSetId,
+                    },
+                },
+                create: {
+                    user_id: req.authUser.user_id,
+                    meal_set_id: mealSetId,
+                },
+                update: {
+                    saved_at: new Date(),
+                },
+            });
+
+            return { mealSetId };
+        });
+
+        if (txResult.errorStatus) {
+            return res.status(txResult.errorStatus).json({
                 status: 'error',
-                message: 'Có món ăn không tồn tại trong hệ thống',
+                message: txResult.errorMessage,
             });
         }
-
-        const createdMealSet = await client.query(
-            `INSERT INTO meal_set (name, target_calories, meal_type, user_id, image_url, goal_type)
-             VALUES ($1, $2, $3, $4, $5, $6)
-             RETURNING meal_set_id, name, target_calories, meal_type, user_id, image_url, goal_type, total_calories, created_at`,
-            [
-                String(name || '').trim() || 'Mâm cơm yêu thích',
-                sanitizedTargetCalories,
-                String(mealType || '').trim() || null,
-                req.authUser.user_id,
-                String(imageUrl || '').trim() || null,
-                dbGoalType,
-            ]
-        );
-
-        const mealSetId = createdMealSet.rows[0].meal_set_id;
-
-        await client.query(
-            `INSERT INTO meal_set_recipe (meal_set_id, recipe_id)
-             SELECT $1, recipe_id
-             FROM UNNEST($2::int[]) AS recipe_id
-             ON CONFLICT (meal_set_id, recipe_id) DO NOTHING`,
-            [mealSetId, normalizedRecipeIds]
-        );
-
-        await client.query(
-            `INSERT INTO favorite_meal_set (user_id, meal_set_id)
-             VALUES ($1, $2)
-             ON CONFLICT (user_id, meal_set_id)
-             DO UPDATE SET saved_at = CURRENT_TIMESTAMP`,
-            [req.authUser.user_id, mealSetId]
-        );
-
-        await client.query('COMMIT');
 
         // Hook cập nhật thành tựu (sau khi commit thành công)
         updateAchievementProgress(req.authUser.user_id, 'MEAL_SET_COUNT').catch(console.error);
 
-        const finalMealSet = await client.query(
-            `SELECT meal_set_id, name, target_calories, total_calories, meal_type, goal_type, image_url, created_at
-             FROM meal_set
-             WHERE meal_set_id = $1
-             LIMIT 1`,
-            [mealSetId]
-        );
-
-        await client.query('COMMIT');
+        const finalMealSet = await prisma.meal_set.findUnique({
+            where: { meal_set_id: txResult.mealSetId },
+            select: {
+                meal_set_id: true,
+                name: true,
+                target_calories: true,
+                total_calories: true,
+                meal_type: true,
+                goal_type: true,
+                image_url: true,
+                created_at: true,
+            },
+        });
 
         return res.json({
             status: 'success',
             message: 'Đã lưu mâm cơm yêu thích',
-            mealSet: finalMealSet.rows[0],
+            mealSet: normalizePrismaResult(finalMealSet),
             recipeCount: normalizedRecipeIds.length,
         });
     } catch (error) {
-        try {
-            await client.query('ROLLBACK');
-        } catch (_) {}
-
         console.error('❌ Lỗi API lưu meal set yêu thích:', error.message);
         return res.status(500).json({
             status: 'error',
             message: 'Lỗi lưu mâm cơm yêu thích',
         });
-    } finally {
-        client.release();
     }
 };
 
 // GET /api/meal-sets/favorites
 const getFavoriteMealSets = async (req, res) => {
     try {
-        const result = await db.query(
-            `SELECT
-                ms.meal_set_id,
-                ms.name,
-                ms.meal_type,
-                ms.goal_type,
-                ms.target_calories,
-                ms.total_calories,
-                ms.image_url,
-                ms.created_at,
-                fms.saved_at,
-                COUNT(msr.recipe_id)::int AS recipe_count
-             FROM favorite_meal_set fms
-             JOIN meal_set ms ON ms.meal_set_id = fms.meal_set_id
-             LEFT JOIN meal_set_recipe msr ON msr.meal_set_id = ms.meal_set_id
-             WHERE fms.user_id = $1
-             GROUP BY ms.meal_set_id, fms.saved_at
-             ORDER BY COALESCE(fms.saved_at, ms.created_at) DESC`,
-            [req.authUser.user_id]
-        );
+        const favorites = await prisma.favorite_meal_set.findMany({
+            where: { user_id: req.authUser.user_id },
+            include: {
+                meal_set: {
+                    include: {
+                        _count: {
+                            select: { meal_set_recipes: true },
+                        },
+                    },
+                },
+            },
+        });
+
+        const mealSets = favorites
+            .map((fms) => {
+                const ms = fms.meal_set;
+                return normalizePrismaResult({
+                    meal_set_id: ms.meal_set_id,
+                    name: ms.name,
+                    meal_type: ms.meal_type,
+                    goal_type: ms.goal_type,
+                    target_calories: ms.target_calories,
+                    total_calories: ms.total_calories,
+                    image_url: ms.image_url,
+                    created_at: ms.created_at,
+                    saved_at: fms.saved_at,
+                    recipe_count: ms._count?.meal_set_recipes || 0,
+                });
+            })
+            .sort((a, b) => {
+                const dateA = new Date(a.saved_at || a.created_at || 0).getTime();
+                const dateB = new Date(b.saved_at || b.created_at || 0).getTime();
+                return dateB - dateA;
+            });
 
         return res.json({
             status: 'success',
-            mealSets: result.rows,
+            mealSets,
         });
     } catch (error) {
         console.error('❌ Lỗi API meal-sets/favorites:', error.message);
@@ -172,38 +190,43 @@ const getMealSetRecipes = async (req, res) => {
             return res.status(400).json({ error: 'ID mâm cơm không hợp lệ' });
         }
 
-        const favoriteResult = await db.query(
-            `SELECT 1
-             FROM favorite_meal_set
-             WHERE user_id = $1
-               AND meal_set_id = $2
-             LIMIT 1`,
-            [req.authUser.user_id, mealSetId]
-        );
+        const favorite = await prisma.favorite_meal_set.findUnique({
+            where: {
+                user_id_meal_set_id: {
+                    user_id: req.authUser.user_id,
+                    meal_set_id: mealSetId,
+                },
+            },
+            select: { meal_set_id: true },
+        });
 
-        if (!favoriteResult.rows.length) {
+        if (!favorite) {
             return res.status(404).json({ error: 'Không tìm thấy mâm cơm yêu thích' });
         }
 
-        const recipesResult = await db.query(
-            `SELECT
-                r.recipe_id,
-                r.title,
-                r.image_url,
-                r.total_calories,
-                r.cooking_time,
-                r.difficulty,
-                r.ingredients_json
-             FROM meal_set_recipe msr
-             JOIN recipe r ON r.recipe_id = msr.recipe_id
-             WHERE msr.meal_set_id = $1
-             ORDER BY r.recipe_id DESC`,
-            [mealSetId]
-        );
+        const items = await prisma.meal_set_recipe.findMany({
+            where: { meal_set_id: mealSetId },
+            include: {
+                recipe: {
+                    select: {
+                        recipe_id: true,
+                        title: true,
+                        image_url: true,
+                        total_calories: true,
+                        cooking_time: true,
+                        difficulty: true,
+                        ingredients_json: true,
+                    },
+                },
+            },
+            orderBy: { recipe_id: 'desc' },
+        });
+
+        const recipes = items.map((item) => normalizePrismaResult(item.recipe));
 
         return res.json({
             status: 'success',
-            recipes: recipesResult.rows,
+            recipes,
         });
     } catch (error) {
         console.error('❌ Lỗi API meal-sets/:id/recipes:', error.message);

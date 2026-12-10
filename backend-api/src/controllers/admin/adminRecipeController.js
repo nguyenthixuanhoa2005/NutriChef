@@ -1,6 +1,6 @@
 'use strict';
 
-const db = require('../../config/db');
+const { prisma, normalizePrismaResult } = require('../../config/db');
 const AppError = require('../../errors/AppError');
 const { ensureAdminRole } = require('../../middlewares/auth');
 const {
@@ -30,32 +30,46 @@ const listRecipes = async (req, res) => {
         return;
     }
 
-    const result = await db.query(
-       `SELECT
-           r.recipe_id,
-           r.title,
-           r.description,
-           r.ingredients_json,
-           r.steps_json,
-           r.image_url,
-           r.total_calories,
-           r.cooking_time,
-           r.difficulty,
-           r.dish_type,
-           r.status,
-           r.created_at,
-           COALESCE(u.full_name, 'NutriChef') AS author_name,
-           COUNT(DISTINCT msr.meal_set_id)::int AS in_meal_set_count,
-           COUNT(DISTINCT fr.user_id)::int AS favorite_count
-        FROM recipe r
-        LEFT JOIN app_user u ON u.user_id = r.author_id
-        LEFT JOIN meal_set_recipe msr ON msr.recipe_id = r.recipe_id
-        LEFT JOIN favorite_recipe fr ON fr.recipe_id = r.recipe_id
-        WHERE r.status != 'HIDDEN'
-        GROUP BY r.recipe_id, u.full_name
-        ORDER BY r.created_at DESC, r.recipe_id DESC`
+    const rows = await prisma.recipe.findMany({
+        where: { NOT: { status: 'HIDDEN' } },
+        include: {
+            app_user: {
+                select: { full_name: true },
+            },
+            _count: {
+                select: {
+                    meal_set_recipes: true,
+                    favorite_recipes: true,
+                },
+            },
+        },
+        orderBy: [
+            { created_at: 'desc' },
+            { recipe_id: 'desc' },
+        ],
+    });
+
+    const recipes = rows.map((r) =>
+        normalizePrismaResult({
+            recipe_id: r.recipe_id,
+            title: r.title,
+            description: r.description,
+            ingredients_json: r.ingredients_json,
+            steps_json: r.steps_json,
+            image_url: r.image_url,
+            total_calories: r.total_calories,
+            cooking_time: r.cooking_time,
+            difficulty: r.difficulty,
+            dish_type: r.dish_type,
+            status: r.status,
+            created_at: r.created_at,
+            author_name: r.app_user?.full_name || 'NutriChef',
+            in_meal_set_count: r._count?.meal_set_recipes || 0,
+            favorite_count: r._count?.favorite_recipes || 0,
+        })
     );
-    res.json({ status: 'success', recipes: result.rows });
+
+    res.json({ status: 'success', recipes });
 };
 
 // POST /api/admin/recipes
@@ -111,68 +125,57 @@ const createRecipe = async (req, res) => {
         throw new AppError('Thời gian nấu phải là số nguyên lớn hơn 0 (phút)', 400);
     }
 
-    const client = await db.getClient();
-    try {
-        await client.query('BEGIN');
+    const insertedRecipe = await prisma.$transaction(async (tx) => {
+        const normalizedIngredientsWithIds = await enrichIngredientsWithIds(tx, normalizedIngredients);
 
-        const normalizedIngredientsWithIds = await enrichIngredientsWithIds(client, normalizedIngredients);
+        const inserted = await tx.recipe.create({
+            data: {
+                author_id: req.authUser.user_id,
+                title: normalizedTitle,
+                description: String(description || '').trim() || null,
+                ingredients_json: normalizedIngredientsWithIds,
+                steps_json: normalizedSteps,
+                dish_type: normalizedDishType,
+                image_url: image_url || null,
+                total_calories: normalizedTotalCalories,
+                cooking_time: normalizedCookingTime,
+                difficulty: normalizedDifficulty,
+                status: 'APPROVED',
+                created_at: new Date(),
+            },
+            select: {
+                recipe_id: true,
+                title: true,
+                description: true,
+                image_url: true,
+                total_calories: true,
+                cooking_time: true,
+                difficulty: true,
+                dish_type: true,
+                created_at: true,
+            },
+        });
 
-        const inserted = await client.query(
-            `INSERT INTO recipe (
-                author_id,
-                title,
-                description,
-                ingredients_json,
-                steps_json,
-                dish_type,
-                image_url,
-                total_calories,
-                cooking_time,
-                difficulty,
-                status,
-                created_at
-            )
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'APPROVED',CURRENT_TIMESTAMP)
-            RETURNING recipe_id, title, description, image_url, total_calories, cooking_time, difficulty, dish_type, created_at`,
-            [
-                req.authUser.user_id,
-                normalizedTitle,
-                String(description || '').trim() || null,
-                JSON.stringify(normalizedIngredientsWithIds),
-                JSON.stringify(normalizedSteps),
-                normalizedDishType,
-                image_url || null,
-                normalizedTotalCalories,
-                normalizedCookingTime,
-                normalizedDifficulty,
-            ]
-        );
-
-        const recipeId = inserted.rows[0].recipe_id;
-        const ingredientIds = normalizedIngredientsWithIds
-            .map((item) => Number(item?.id || item?.ingredient_id))
-            .filter((id) => Number.isInteger(id) && id > 0);
+        const ingredientIds = [...new Set(
+            normalizedIngredientsWithIds
+                .map((item) => Number(item?.id || item?.ingredient_id))
+                .filter((id) => Number.isInteger(id) && id > 0)
+        )];
 
         if (ingredientIds.length > 0) {
-            await client.query(
-                `INSERT INTO recipe_ingredient_map (recipe_id, ingredient_id)
-                 SELECT $1, ingredient_id
-                 FROM UNNEST($2::int[]) AS ingredient_id
-                 ON CONFLICT (recipe_id, ingredient_id) DO NOTHING`,
-                [recipeId, [...new Set(ingredientIds)]]
-            );
+            await tx.recipe_ingredient_map.createMany({
+                data: ingredientIds.map((ingredientId) => ({
+                    recipe_id: inserted.recipe_id,
+                    ingredient_id: ingredientId,
+                })),
+                skipDuplicates: true,
+            });
         }
 
-        await client.query('COMMIT');
-        res.status(201).json({ status: 'success', recipe: inserted.rows[0] });
-    } catch (error) {
-        try {
-            await client.query('ROLLBACK');
-        } catch (_) {}
-        throw error;
-    } finally {
-        client.release();
-    }
+        return inserted;
+    });
+
+    res.status(201).json({ status: 'success', recipe: normalizePrismaResult(insertedRecipe) });
 };
 
 // PUT /api/admin/recipes/:id
@@ -206,61 +209,55 @@ const updateRecipe = async (req, res) => {
     const normalizedTotalCalories = parsePositiveNumber(total_calories);
     const normalizedCookingTime = parsePositiveInteger(cooking_time);
 
-    const client = await db.getClient();
-    try {
-        await client.query('BEGIN');
+    await prisma.$transaction(async (tx) => {
+        const existing = await tx.recipe.findUnique({
+            where: { recipe_id: id },
+            select: { recipe_id: true },
+        });
 
-        const normalizedIngredientsWithIds = await enrichIngredientsWithIds(client, normalizedIngredients);
-
-        const updateResult = await client.query(
-            `UPDATE recipe
-             SET title = $1, description = $2, ingredients_json = $3, steps_json = $4,
-                 dish_type = $5, image_url = $6, total_calories = $7,
-                 cooking_time = $8, difficulty = $9
-             WHERE recipe_id = $10
-             RETURNING recipe_id`,
-            [
-                normalizedTitle,
-                description || null,
-                JSON.stringify(normalizedIngredientsWithIds),
-                JSON.stringify(normalizedSteps),
-                normalizedDishType,
-                image_url || null,
-                normalizedTotalCalories,
-                normalizedCookingTime,
-                normalizedDifficulty,
-                id
-            ]
-        );
-
-        if (updateResult.rows.length === 0) {
+        if (!existing) {
             throw new AppError('Công thức không tồn tại', 404);
         }
 
-        // Update ingredient mapping
-        await client.query('DELETE FROM recipe_ingredient_map WHERE recipe_id = $1', [id]);
-        const ingredientIds = normalizedIngredientsWithIds
-            .map((item) => Number(item?.id || item?.ingredient_id))
-            .filter((id) => Number.isInteger(id) && id > 0);
+        const normalizedIngredientsWithIds = await enrichIngredientsWithIds(tx, normalizedIngredients);
+
+        await tx.recipe.update({
+            where: { recipe_id: id },
+            data: {
+                title: normalizedTitle,
+                description: description || null,
+                ingredients_json: normalizedIngredientsWithIds,
+                steps_json: normalizedSteps,
+                dish_type: normalizedDishType,
+                image_url: image_url || null,
+                total_calories: normalizedTotalCalories,
+                cooking_time: normalizedCookingTime,
+                difficulty: normalizedDifficulty,
+            },
+        });
+
+        await tx.recipe_ingredient_map.deleteMany({
+            where: { recipe_id: id },
+        });
+
+        const ingredientIds = [...new Set(
+            normalizedIngredientsWithIds
+                .map((item) => Number(item?.id || item?.ingredient_id))
+                .filter((ingId) => Number.isInteger(ingId) && ingId > 0)
+        )];
 
         if (ingredientIds.length > 0) {
-            await client.query(
-                `INSERT INTO recipe_ingredient_map (recipe_id, ingredient_id)
-                 SELECT $1, ingredient_id
-                 FROM UNNEST($2::int[]) AS ingredient_id
-                 ON CONFLICT (recipe_id, ingredient_id) DO NOTHING`,
-                [id, [...new Set(ingredientIds)]]
-            );
+            await tx.recipe_ingredient_map.createMany({
+                data: ingredientIds.map((ingredientId) => ({
+                    recipe_id: id,
+                    ingredient_id: ingredientId,
+                })),
+                skipDuplicates: true,
+            });
         }
+    });
 
-        await client.query('COMMIT');
-        res.json({ status: 'success', recipeId: id });
-    } catch (error) {
-        await client.query('ROLLBACK');
-        throw error;
-    } finally {
-        client.release();
-    }
+    res.json({ status: 'success', recipeId: id });
 };
 
 // DELETE /api/admin/recipes/:id
@@ -272,30 +269,16 @@ const deleteRecipe = async (req, res) => {
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) throw new AppError('ID không hợp lệ', 400);
 
-    const client = await db.getClient();
-    try {
-        await client.query('BEGIN');
+    const result = await prisma.recipe.updateMany({
+        where: { recipe_id: id },
+        data: { status: 'HIDDEN' },
+    });
 
-        const result = await client.query(
-            `UPDATE recipe
-             SET status = 'HIDDEN'
-             WHERE recipe_id = $1
-             RETURNING recipe_id`,
-            [id]
-        );
-
-        if (result.rows.length === 0) {
-            throw new AppError('Công thức không tồn tại', 404);
-        }
-
-        await client.query('COMMIT');
-        res.json({ status: 'success', message: 'Đã ẩn công thức' });
-    } catch (error) {
-        await client.query('ROLLBACK');
-        throw error;
-    } finally {
-        client.release();
+    if (result.count === 0) {
+        throw new AppError('Công thức không tồn tại', 404);
     }
+
+    res.json({ status: 'success', message: 'Đã ẩn công thức' });
 };
 
 // GET /api/admin/recipe-submissions
@@ -311,58 +294,43 @@ const listSubmissions = async (req, res) => {
         const allowedStatuses = new Set(['ALL', 'PENDING', 'APPROVED', 'REJECTED']);
         const statusFilter = allowedStatuses.has(statusFilterRaw) ? statusFilterRaw : 'ALL';
 
-        const query = statusFilter === 'ALL'
-            ? `SELECT
-                    rs.submission_id,
-                    rs.submitter_id,
-                    rs.title,
-                    rs.description,
-                    rs.ingredients_json,
-                    rs.steps_json,
-                    rs.dish_type,
-                    rs.image_url,
-                    rs.total_calories,
-                    rs.cooking_time,
-                    rs.difficulty,
-                    rs.status,
-                    rs.reject_reason,
-                    rs.reviewed_by,
-                    rs.reviewed_at,
-                    rs.linked_recipe_id,
-                    rs.created_at,
-                    COALESCE(u.full_name, u.email, 'Người dùng') AS submitter_name
-               FROM recipe_submission rs
-               LEFT JOIN app_user u ON u.user_id = rs.submitter_id
-               ORDER BY rs.created_at DESC`
-            : `SELECT
-                    rs.submission_id,
-                    rs.submitter_id,
-                    rs.title,
-                    rs.description,
-                    rs.ingredients_json,
-                    rs.steps_json,
-                    rs.dish_type,
-                    rs.image_url,
-                    rs.total_calories,
-                    rs.cooking_time,
-                    rs.difficulty,
-                    rs.status,
-                    rs.reject_reason,
-                    rs.reviewed_by,
-                    rs.reviewed_at,
-                    rs.linked_recipe_id,
-                    rs.created_at,
-                    COALESCE(u.full_name, u.email, 'Người dùng') AS submitter_name
-               FROM recipe_submission rs
-               LEFT JOIN app_user u ON u.user_id = rs.submitter_id
-               WHERE rs.status = $1
-               ORDER BY rs.created_at DESC`;
+        const rows = await prisma.recipe_submission.findMany({
+            where: statusFilter === 'ALL' ? undefined : { status: statusFilter },
+            include: {
+                submitter: {
+                    select: {
+                        full_name: true,
+                        email: true,
+                    },
+                },
+            },
+            orderBy: { created_at: 'desc' },
+        });
 
-        const result = statusFilter === 'ALL'
-            ? await db.query(query)
-            : await db.query(query, [statusFilter]);
+        const submissions = rows.map((rs) =>
+            normalizePrismaResult({
+                submission_id: rs.submission_id,
+                submitter_id: rs.submitter_id,
+                title: rs.title,
+                description: rs.description,
+                ingredients_json: rs.ingredients_json,
+                steps_json: rs.steps_json,
+                dish_type: rs.dish_type,
+                image_url: rs.image_url,
+                total_calories: rs.total_calories,
+                cooking_time: rs.cooking_time,
+                difficulty: rs.difficulty,
+                status: rs.status,
+                reject_reason: rs.reject_reason,
+                reviewed_by: rs.reviewed_by,
+                reviewed_at: rs.reviewed_at,
+                linked_recipe_id: rs.linked_recipe_id,
+                created_at: rs.created_at,
+                submitter_name: rs.submitter?.full_name || rs.submitter?.email || 'Người dùng',
+            })
+        );
 
-        return res.json({ status: 'success', submissions: result.rows });
+        return res.json({ status: 'success', submissions });
     } catch (error) {
         console.error('❌ Lỗi lấy admin recipe submissions:', error.message);
         return res.status(500).json({ status: 'error', message: 'Lỗi server khi tải danh sách chờ duyệt' });
@@ -371,7 +339,6 @@ const listSubmissions = async (req, res) => {
 
 // PATCH /api/admin/recipe-submissions/:id/review
 const reviewSubmission = async (req, res) => {
-    const client = await db.getClient();
     try {
         if (!(await ensureAdminRole(req, res))) {
             return;
@@ -391,152 +358,159 @@ const reviewSubmission = async (req, res) => {
             return res.status(400).json({ status: 'error', message: 'Action phải là APPROVE hoặc REJECT' });
         }
 
-        await client.query('BEGIN');
+        const txResult = await prisma.$transaction(
+            async (tx) => {
+                const submission = await tx.recipe_submission.findUnique({
+                    where: { submission_id: submissionId },
+                });
 
-        const submissionResult = await client.query(
-            `SELECT *
-             FROM recipe_submission
-             WHERE submission_id = $1
-             LIMIT 1`,
-            [submissionId]
+                if (!submission) {
+                    return { errorStatus: 404, errorMessage: 'Không tìm thấy submission' };
+                }
+
+                if (String(submission.status || '').toUpperCase() !== 'PENDING') {
+                    return { errorStatus: 409, errorMessage: 'Submission đã được xử lý trước đó' };
+                }
+
+                const now = new Date();
+
+                if (action === 'REJECT') {
+                    const tempImageToDelete = submission.temp_image_path || null;
+                    const rejected = await tx.recipe_submission.update({
+                        where: { submission_id: submissionId },
+                        data: {
+                            status: 'REJECTED',
+                            reject_reason: rejectReason || 'Không đạt yêu cầu kiểm duyệt',
+                            reviewed_by: req.authUser.user_id,
+                            reviewed_at: now,
+                            temp_image_path: null,
+                            updated_at: now,
+                        },
+                        select: {
+                            submission_id: true,
+                            status: true,
+                            reject_reason: true,
+                            reviewed_at: true,
+                        },
+                    });
+
+                    return {
+                        action: 'REJECT',
+                        tempImageToDelete,
+                        submission: rejected,
+                    };
+                }
+
+                let approvedImageUrl = submission.image_url || null;
+                if (submission.temp_image_path) {
+                    const uploadedImage = await uploadImageFromPath({
+                        filePath: submission.temp_image_path,
+                        scope: 'recipes',
+                        entityId: `submission-${submission.submission_id}`,
+                        suffix: Date.now(),
+                    });
+                    approvedImageUrl = uploadedImage.imageUrl;
+                }
+
+                const approvedTitle = capitalizeWords(submission.title || '');
+                const approvedIngredientsRaw = normalizeIngredientsJson(submission.ingredients_json);
+                const approvedIngredients = await enrichIngredientsWithIds(tx, approvedIngredientsRaw);
+                const approvedSteps = normalizeStepsJson(submission.steps_json);
+                const approvedDishType = normalizeDishType(submission.dish_type);
+                const approvedDifficulty = normalizeDifficulty(submission.difficulty);
+                const approvedCalories = parsePositiveNumber(submission.total_calories);
+                const approvedCookingTime = parsePositiveInteger(submission.cooking_time);
+
+                // Allow approving legacy submissions that may miss optional metadata.
+                if (!approvedTitle || approvedIngredients.length === 0 || approvedSteps.length === 0) {
+                    throw new AppError('Submission thiếu tiêu đề, nguyên liệu hoặc bước nấu nên chưa thể duyệt.', 422);
+                }
+
+                const createdRecipe = await tx.recipe.create({
+                    data: {
+                        author_id: submission.submitter_id,
+                        title: approvedTitle,
+                        description: submission.description,
+                        ingredients_json: approvedIngredients,
+                        steps_json: approvedSteps,
+                        dish_type: approvedDishType,
+                        image_url: approvedImageUrl,
+                        total_calories: approvedCalories,
+                        cooking_time: approvedCookingTime,
+                        difficulty: approvedDifficulty,
+                        status: 'APPROVED',
+                    },
+                    select: { recipe_id: true },
+                });
+
+                const newRecipeId = createdRecipe.recipe_id;
+                const ingredientIds = [...new Set(
+                    approvedIngredients
+                        .map((item) => Number(item?.id || item?.ingredient_id))
+                        .filter((id) => Number.isInteger(id) && id > 0)
+                )];
+
+                if (ingredientIds.length > 0) {
+                    await tx.recipe_ingredient_map.createMany({
+                        data: ingredientIds.map((ingredientId) => ({
+                            recipe_id: newRecipeId,
+                            ingredient_id: ingredientId,
+                        })),
+                        skipDuplicates: true,
+                    });
+                }
+
+                const approved = await tx.recipe_submission.update({
+                    where: { submission_id: submissionId },
+                    data: {
+                        status: 'APPROVED',
+                        reviewed_by: req.authUser.user_id,
+                        reviewed_at: now,
+                        linked_recipe_id: newRecipeId,
+                        image_url: approvedImageUrl,
+                        temp_image_path: null,
+                        updated_at: now,
+                    },
+                    select: {
+                        submission_id: true,
+                        status: true,
+                        linked_recipe_id: true,
+                        reviewed_at: true,
+                    },
+                });
+
+                return {
+                    action: 'APPROVE',
+                    tempImageToDelete: submission.temp_image_path || null,
+                    submitterId: submission.submitter_id,
+                    submission: approved,
+                };
+            },
+            { maxWait: 10000, timeout: 30000 }
         );
 
-        const submission = submissionResult.rows[0];
-        if (!submission) {
-            await client.query('ROLLBACK');
-            return res.status(404).json({ status: 'error', message: 'Không tìm thấy submission' });
-        }
-
-        if (String(submission.status || '').toUpperCase() !== 'PENDING') {
-            await client.query('ROLLBACK');
-            return res.status(409).json({ status: 'error', message: 'Submission đã được xử lý trước đó' });
-        }
-
-        if (action === 'REJECT') {
-            const tempImageToDelete = submission.temp_image_path || null;
-            const rejected = await client.query(
-                `UPDATE recipe_submission
-                 SET status = 'REJECTED',
-                     reject_reason = $2,
-                     reviewed_by = $3,
-                     reviewed_at = CURRENT_TIMESTAMP,
-                     temp_image_path = NULL,
-                     updated_at = CURRENT_TIMESTAMP
-                 WHERE submission_id = $1
-                 RETURNING submission_id, status, reject_reason, reviewed_at`,
-                [submissionId, rejectReason || 'Không đạt yêu cầu kiểm duyệt', req.authUser.user_id]
-            );
-
-            await client.query('COMMIT');
-            safeUnlink(tempImageToDelete);
-            return res.json({ status: 'success', submission: rejected.rows[0] });
-        }
-
-        let approvedImageUrl = submission.image_url || null;
-        if (submission.temp_image_path) {
-            const uploadedImage = await uploadImageFromPath({
-                filePath: submission.temp_image_path,
-                scope: 'recipes',
-                entityId: `submission-${submission.submission_id}`,
-                suffix: Date.now(),
+        if (txResult.errorStatus) {
+            return res.status(txResult.errorStatus).json({
+                status: 'error',
+                message: txResult.errorMessage,
             });
-            approvedImageUrl = uploadedImage.imageUrl;
         }
 
-        const approvedTitle = capitalizeWords(submission.title || '');
-        const approvedIngredientsRaw = normalizeIngredientsJson(submission.ingredients_json);
-        const approvedIngredients = await enrichIngredientsWithIds(client, approvedIngredientsRaw);
-        const approvedSteps = normalizeStepsJson(submission.steps_json);
-        const approvedDishType = normalizeDishType(submission.dish_type);
-        const approvedDifficulty = normalizeDifficulty(submission.difficulty);
-        const approvedCalories = parsePositiveNumber(submission.total_calories);
-        const approvedCookingTime = parsePositiveInteger(submission.cooking_time);
+        safeUnlink(txResult.tempImageToDelete);
 
-        // Allow approving legacy submissions that may miss optional metadata.
-        if (!approvedTitle || approvedIngredients.length === 0 || approvedSteps.length === 0) {
-            throw new AppError('Submission thiếu tiêu đề, nguyên liệu hoặc bước nấu nên chưa thể duyệt.', 422);
+        if (txResult.action === 'APPROVE') {
+            // Hook cập nhật thành tựu (không đợi vì không muốn làm chậm response)
+            updateAchievementProgress(txResult.submitterId, 'RECIPE_COUNT').catch(console.error);
         }
 
-        const createdRecipe = await client.query(
-            `INSERT INTO recipe (
-                author_id,
-                title,
-                description,
-                ingredients_json,
-                steps_json,
-                dish_type,
-                image_url,
-                total_calories,
-                cooking_time,
-                difficulty,
-                status
-            )
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
-            RETURNING recipe_id`,
-            [
-                submission.submitter_id,
-                approvedTitle,
-                submission.description,
-                JSON.stringify(approvedIngredients),
-                JSON.stringify(approvedSteps),
-                approvedDishType,
-                approvedImageUrl,
-                approvedCalories,
-                approvedCookingTime,
-                approvedDifficulty,
-                'APPROVED'
-            ]
-        );
-
-        const newRecipeId = createdRecipe.rows[0].recipe_id;
-        const ingredientIds = approvedIngredients
-            .map((item) => Number(item?.id || item?.ingredient_id))
-            .filter((id) => Number.isInteger(id) && id > 0);
-
-        if (ingredientIds.length > 0) {
-            await client.query(
-                `INSERT INTO recipe_ingredient_map (recipe_id, ingredient_id)
-                 SELECT $1, ingredient_id
-                 FROM UNNEST($2::int[]) AS ingredient_id
-                 ON CONFLICT (recipe_id, ingredient_id) DO NOTHING`,
-                [newRecipeId, [...new Set(ingredientIds)]]
-            );
-        }
-
-        const approved = await client.query(
-            `UPDATE recipe_submission
-             SET status = 'APPROVED',
-                 reviewed_by = $2,
-                 reviewed_at = CURRENT_TIMESTAMP,
-                 linked_recipe_id = $3,
-                 image_url = $4,
-                 temp_image_path = NULL,
-                 updated_at = CURRENT_TIMESTAMP
-             WHERE submission_id = $1
-             RETURNING submission_id, status, linked_recipe_id, reviewed_at`,
-            [submissionId, req.authUser.user_id, newRecipeId, approvedImageUrl]
-        );
-
-        await client.query('COMMIT');
-        safeUnlink(submission.temp_image_path);
-
-        // Hook cập nhật thành tựu (không đợi vì không muốn làm chậm response)
-        updateAchievementProgress(submission.submitter_id, 'RECIPE_COUNT').catch(console.error);
-
-        return res.json({ status: 'success', submission: approved.rows[0] });
+        return res.json({ status: 'success', submission: txResult.submission });
     } catch (error) {
-        try {
-            await client.query('ROLLBACK');
-        } catch (_) {}
-
         console.error('❌ Lỗi review recipe submission:', error.message);
         const statusCode = Number(error?.statusCode) || 500;
         return res.status(statusCode).json({
             status: 'error',
             message: statusCode >= 500 ? 'Lỗi server khi duyệt công thức' : (error.message || 'Không thể duyệt công thức'),
         });
-    } finally {
-        client.release();
     }
 };
 

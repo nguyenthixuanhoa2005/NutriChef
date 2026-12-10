@@ -2,7 +2,7 @@
 
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
-const db = require('../config/db');
+const { prisma } = require('../config/db');
 
 const ACCESS_TOKEN_SECRET = String(process.env.JWT_ACCESS_SECRET || '').trim();
 const REFRESH_TOKEN_SECRET = String(process.env.JWT_REFRESH_SECRET || '').trim();
@@ -66,11 +66,16 @@ const saveRefreshToken = async (userId, refreshToken, req) => {
     const deviceInfo = String(req.headers['user-agent'] || 'unknown').slice(0, 100);
     const ipAddress = String(req.ip || req.connection?.remoteAddress || 'unknown').slice(0, 50);
 
-    await db.query(
-        `INSERT INTO refresh_token (user_id, token, expired_at, device_info, ip_address, is_revoked)
-         VALUES ($1, $2, $3, $4, $5, false)`,
-        [userId, refreshToken, expiredAt, deviceInfo, ipAddress]
-    );
+    await prisma.refresh_token.create({
+        data: {
+            user_id: Number(userId),
+            token: refreshToken,
+            expired_at: expiredAt,
+            device_info: deviceInfo,
+            ip_address: ipAddress,
+            is_revoked: false,
+        },
+    });
 };
 
 const issueTokenPair = async (user, req) => {
@@ -120,15 +125,22 @@ const authenticateAccessToken = async (req, res, next) => {
             });
         }
 
-        const userResult = await db.query(
-            `SELECT user_id, email, password_hash, full_name, avatar_url, status, equipped_title, deleted_at
-             FROM app_user
-             WHERE user_id = $1
-             LIMIT 1`,
-            [payload.sub]
-        );
-
-        const user = userResult.rows[0];
+        const userId = Number(payload.sub);
+        const user = Number.isInteger(userId) && userId > 0
+            ? await prisma.app_user.findUnique({
+                  where: { user_id: userId },
+                  select: {
+                      user_id: true,
+                      email: true,
+                      password_hash: true,
+                      full_name: true,
+                      avatar_url: true,
+                      status: true,
+                      equipped_title: true,
+                      deleted_at: true,
+                  },
+              })
+            : null;
         if (!user || user.status !== 'ACTIVE' || user.deleted_at) {
             return res.status(401).json({
                 status: 'error',

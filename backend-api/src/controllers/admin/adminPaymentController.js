@@ -1,32 +1,50 @@
 'use strict';
 
-const db = require('../../config/db');
+const { prisma, normalizePrismaResult } = require('../../config/db');
 const { ensureAdminRole } = require('../../middlewares/auth');
 
 // GET /api/admin/payments
 const listPayments = async (req, res) => {
     if (!(await ensureAdminRole(req, res))) return;
 
-    const result = await db.query(
-        `SELECT
-            p.payment_id,
-            p.user_id,
-            p.plan_id,
-            p.amount,
-            p.status,
-            p.transaction_code,
-            p.paid_at,
-            p.create_at,
-            u.full_name as user_name,
-            u.email as user_email,
-            pl.plan_name
-         FROM payment p
-         JOIN app_user u ON p.user_id = u.user_id
-         JOIN premium_plan pl ON p.plan_id = pl.plan_id
-         ORDER BY p.create_at DESC`
+    const rows = await prisma.payment.findMany({
+        where: {
+            user_id: { not: null },
+            plan_id: { not: null },
+        },
+        include: {
+            app_user: {
+                select: {
+                    full_name: true,
+                    email: true,
+                },
+            },
+            premium_plan: {
+                select: {
+                    plan_name: true,
+                },
+            },
+        },
+        orderBy: { create_at: 'desc' },
+    });
+
+    const payments = rows.map((p) =>
+        normalizePrismaResult({
+            payment_id: p.payment_id,
+            user_id: p.user_id,
+            plan_id: p.plan_id,
+            amount: p.amount,
+            status: p.status,
+            transaction_code: p.transaction_code,
+            paid_at: p.paid_at,
+            create_at: p.create_at,
+            user_name: p.app_user?.full_name || null,
+            user_email: p.app_user?.email || null,
+            plan_name: p.premium_plan?.plan_name || null,
+        })
     );
 
-    res.json({ status: 'success', payments: result.rows });
+    res.json({ status: 'success', payments });
 };
 
 module.exports = { listPayments };

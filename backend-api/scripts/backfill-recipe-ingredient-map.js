@@ -1,4 +1,7 @@
-const db = require('../src/config/db');
+'use strict';
+
+require('dotenv').config();
+const { prisma, normalizePrismaResult } = require('../src/config/db');
 
 const BACKFILL_SQL = `
 WITH extracted AS (
@@ -24,8 +27,6 @@ WITH extracted AS (
 resolved AS (
   SELECT
     e.recipe_id,
-    -- ƯU TIÊN: Khớp theo tên nguyên liệu trước (vì tên trong JSON thường chính xác hơn ID gán cứng)
-    -- Nếu không khớp tên mới dùng ID từ JSON làm fallback
     COALESCE(i.ingredient_id, e.id_from_id, e.id_from_ingredient_id) AS ingredient_id
   FROM extracted e
   LEFT JOIN ingredient i
@@ -51,15 +52,14 @@ SELECT
 `;
 
 async function main() {
-  const client = await db.getClient();
-
   try {
-    await client.query('BEGIN');
-    const result = await client.query(BACKFILL_SQL);
-    await client.query('COMMIT');
+    const result = await prisma.$transaction(async (tx) => {
+      return tx.$queryRawUnsafe(BACKFILL_SQL);
+    });
 
-    const insertedCount = Number(result.rows?.[0]?.inserted_count || 0);
-    const unresolvedCount = Number(result.rows?.[0]?.unresolved_count || 0);
+    const row = normalizePrismaResult(result?.[0] || {});
+    const insertedCount = Number(row.inserted_count || 0);
+    const unresolvedCount = Number(row.unresolved_count || 0);
 
     console.log('Backfill recipe_ingredient_map completed.');
     console.log(`- Inserted mappings: ${insertedCount}`);
@@ -69,14 +69,10 @@ async function main() {
       console.log('Tip: unresolved rows often come from ingredient names not matching the ingredient table exactly.');
     }
   } catch (error) {
-    try {
-      await client.query('ROLLBACK');
-    } catch (_) {}
-
     console.error('Backfill failed:', error.message);
     process.exitCode = 1;
   } finally {
-    client.release();
+    await prisma.$disconnect();
   }
 }
 

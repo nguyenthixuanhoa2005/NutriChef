@@ -1,7 +1,6 @@
 'use strict';
 
-const db = require('../config/db');
-const AppError = require('../errors/AppError');
+const { prisma, Prisma, normalizePrismaResult } = require('../config/db');
 const {
     capitalizeWords,
     normalizeDishType,
@@ -11,7 +10,6 @@ const {
     parseJsonArrayInput,
     safeUnlink,
     normalizeIngredientsJson,
-    enrichIngredientsWithIds,
     normalizeStepsJson,
 } = require('../utils/recipeUtils');
 const {
@@ -20,9 +18,6 @@ const {
 const {
     updateAchievementProgress,
 } = require('../services/achievementService');
-const {
-    uploadImageFromPath,
-} = require('../services/cloudinaryService');
 
 // GET /api/recipes/trending
 const getTrending = async (req, res) => {
@@ -31,7 +26,11 @@ const getTrending = async (req, res) => {
         const parsedLimit = Number(req.query.limit || 20);
         const limit = Number.isInteger(parsedLimit) && parsedLimit > 0 && parsedLimit <= 100 ? parsedLimit : 20;
 
-        let query = `
+        const dishTypeCondition = dishType
+            ? Prisma.sql`AND r.dish_type = ${String(dishType).toUpperCase()}`
+            : Prisma.empty;
+
+        const rows = await prisma.$queryRaw`
             SELECT
                 r.recipe_id,
                 r.title,
@@ -43,37 +42,26 @@ const getTrending = async (req, res) => {
                 r.difficulty,
                 COALESCE(u.full_name, 'NutriChef') AS author_name,
                 COALESCE(ROUND(AVG(rt.score)::numeric, 1), 0) AS avg_rating,
-                COUNT(DISTINCT rt.rating_id) AS rating_count,
-                COUNT(DISTINCT fr.user_id) AS like_count
+                COUNT(DISTINCT rt.rating_id)::int AS rating_count,
+                COUNT(DISTINCT fr.user_id)::int AS like_count
             FROM recipe r
             LEFT JOIN app_user u ON u.user_id = r.author_id
             LEFT JOIN rating rt ON rt.recipe_id = r.recipe_id
             LEFT JOIN favorite_recipe fr ON fr.recipe_id = r.recipe_id
             WHERE r.status = 'APPROVED'
-        `;
-
-        const queryParams = [];
-        if (dishType) {
-            query += ` AND r.dish_type = $1`;
-            queryParams.push(dishType.toUpperCase());
-        }
-
-        query += `
+            ${dishTypeCondition}
             GROUP BY r.recipe_id, u.full_name
             ORDER BY
                 (CASE WHEN r.created_at >= NOW() - INTERVAL '48 hours' THEN 1 ELSE 0 END) DESC,
                 avg_rating DESC,
                 like_count DESC,
                 r.recipe_id DESC
-            LIMIT $${queryParams.length + 1}
+            LIMIT ${limit}
         `;
-        queryParams.push(limit);
-
-        const result = await db.query(query, queryParams);
 
         res.json({
             status: 'success',
-            recipes: result.rows,
+            recipes: normalizePrismaResult(rows),
         });
     } catch (error) {
         console.error('❌ Lỗi API recipes/trending:', error.message);
@@ -84,8 +72,8 @@ const getTrending = async (req, res) => {
 // GET /api/recipes/favorites
 const getFavorites = async (req, res) => {
     try {
-        const result = await db.query(
-            `SELECT
+        const rows = await prisma.$queryRaw`
+            SELECT
                 r.recipe_id,
                 r.title,
                 r.description,
@@ -96,22 +84,21 @@ const getFavorites = async (req, res) => {
                 r.ingredients_json,
                 COALESCE(u.full_name, 'NutriChef') AS author_name,
                 COALESCE(ROUND(AVG(rt.score)::numeric, 1), 0) AS avg_rating,
-                COUNT(DISTINCT rt.rating_id) AS rating_count,
-                COUNT(DISTINCT fr2.user_id) AS like_count
-             FROM favorite_recipe fr
-             JOIN recipe r ON r.recipe_id = fr.recipe_id
-             LEFT JOIN app_user u ON u.user_id = r.author_id
-             LEFT JOIN rating rt ON rt.recipe_id = r.recipe_id
-             LEFT JOIN favorite_recipe fr2 ON fr2.recipe_id = r.recipe_id
-             WHERE fr.user_id = $1
-             GROUP BY r.recipe_id, u.full_name
-             ORDER BY r.recipe_id DESC`,
-            [req.authUser.user_id]
-        );
+                COUNT(DISTINCT rt.rating_id)::int AS rating_count,
+                COUNT(DISTINCT fr2.user_id)::int AS like_count
+            FROM favorite_recipe fr
+            JOIN recipe r ON r.recipe_id = fr.recipe_id
+            LEFT JOIN app_user u ON u.user_id = r.author_id
+            LEFT JOIN rating rt ON rt.recipe_id = r.recipe_id
+            LEFT JOIN favorite_recipe fr2 ON fr2.recipe_id = r.recipe_id
+            WHERE fr.user_id = ${req.authUser.user_id}
+            GROUP BY r.recipe_id, u.full_name
+            ORDER BY r.recipe_id DESC
+        `;
 
         return res.json({
             status: 'success',
-            recipes: result.rows,
+            recipes: normalizePrismaResult(rows),
         });
     } catch (error) {
         console.error('❌ Lỗi API recipes/favorites:', error.message);
@@ -127,8 +114,8 @@ const getDetail = async (req, res) => {
             return res.status(400).json({ error: 'ID công thức không hợp lệ' });
         }
 
-        const result = await db.query(
-            `SELECT
+        const rows = await prisma.$queryRaw`
+            SELECT
                 r.recipe_id,
                 r.title,
                 r.description,
@@ -142,25 +129,24 @@ const getDetail = async (req, res) => {
                 r.created_at,
                 COALESCE(u.full_name, 'NutriChef') AS author_name,
                 COALESCE(ROUND(AVG(rt.score)::numeric, 1), 0) AS avg_rating,
-                COUNT(DISTINCT rt.rating_id) AS rating_count,
-                COUNT(DISTINCT fr.user_id) AS like_count
-             FROM recipe r
-             LEFT JOIN app_user u ON u.user_id = r.author_id
-             LEFT JOIN rating rt ON rt.recipe_id = r.recipe_id
-             LEFT JOIN favorite_recipe fr ON fr.recipe_id = r.recipe_id
-             WHERE r.recipe_id = $1
-             GROUP BY r.recipe_id, u.full_name
-             LIMIT 1`,
-            [recipeId]
-        );
+                COUNT(DISTINCT rt.rating_id)::int AS rating_count,
+                COUNT(DISTINCT fr.user_id)::int AS like_count
+            FROM recipe r
+            LEFT JOIN app_user u ON u.user_id = r.author_id
+            LEFT JOIN rating rt ON rt.recipe_id = r.recipe_id
+            LEFT JOIN favorite_recipe fr ON fr.recipe_id = r.recipe_id
+            WHERE r.recipe_id = ${recipeId}
+            GROUP BY r.recipe_id, u.full_name
+            LIMIT 1
+        `;
 
-        if (!result.rows.length) {
+        if (!rows.length) {
             return res.status(404).json({ error: 'Không tìm thấy công thức' });
         }
 
         return res.json({
             status: 'success',
-            recipe: result.rows[0],
+            recipe: normalizePrismaResult(rows[0]),
         });
     } catch (error) {
         console.error('❌ Lỗi API recipe detail:', error.message);
@@ -172,24 +158,38 @@ const getDetail = async (req, res) => {
 const getRatings = async (req, res) => {
     try {
         const recipeId = Number(req.params.id);
-        const result = await db.query(
-            `SELECT
-                r.rating_id,
-                r.score,
-                r.comment,
-                r.created_at,
-                u.full_name,
-                u.avatar_url
-             FROM rating r
-             JOIN app_user u ON r.user_id = u.user_id
-             WHERE r.recipe_id = $1
-             ORDER BY r.created_at DESC`,
-            [recipeId]
-        );
+        if (!Number.isInteger(recipeId) || recipeId <= 0) {
+            return res.status(400).json({ error: 'ID công thức không hợp lệ' });
+        }
+
+        const rows = await prisma.rating.findMany({
+            where: {
+                recipe_id: recipeId,
+                user_id: { not: null },
+            },
+            include: {
+                app_user: {
+                    select: {
+                        full_name: true,
+                        avatar_url: true,
+                    },
+                },
+            },
+            orderBy: { created_at: 'desc' },
+        });
+
+        const ratings = rows.map((r) => ({
+            rating_id: r.rating_id,
+            score: r.score,
+            comment: r.comment,
+            created_at: r.created_at,
+            full_name: r.app_user?.full_name || null,
+            avatar_url: r.app_user?.avatar_url || null,
+        }));
 
         return res.json({
             status: 'success',
-            ratings: result.rows
+            ratings,
         });
     } catch (error) {
         console.error('❌ Lỗi lấy danh sách đánh giá:', error.message);
@@ -201,6 +201,10 @@ const getRatings = async (req, res) => {
 const submitRating = async (req, res) => {
     try {
         const recipeId = Number(req.params.id);
+        if (!Number.isInteger(recipeId) || recipeId <= 0) {
+            return res.status(400).json({ error: 'ID công thức không hợp lệ' });
+        }
+
         const userId = req.authUser.user_id;
         const { score, comment } = req.body;
 
@@ -208,44 +212,54 @@ const submitRating = async (req, res) => {
             return res.status(400).json({ error: 'Điểm đánh giá phải từ 1 đến 5' });
         }
 
-        // Kiểm tra xem đã đánh giá chưa
-        const existingRating = await db.query(
-            'SELECT rating_id FROM rating WHERE user_id = $1 AND recipe_id = $2',
-            [userId, recipeId]
-        );
+        const existingRating = await prisma.rating.findFirst({
+            where: {
+                user_id: userId,
+                recipe_id: recipeId,
+            },
+            select: { rating_id: true },
+        });
 
-        if (existingRating.rows.length > 0) {
-            // Cập nhật
-            await db.query(
-                'UPDATE rating SET score = $1, comment = $2, created_at = CURRENT_TIMESTAMP WHERE user_id = $3 AND recipe_id = $4',
-                [score, comment, userId, recipeId]
-            );
+        if (existingRating) {
+            await prisma.rating.update({
+                where: { rating_id: existingRating.rating_id },
+                data: {
+                    score: Number(score),
+                    comment: comment ?? null,
+                    created_at: new Date(),
+                },
+            });
         } else {
-            // Thêm mới
-            await db.query(
-                'INSERT INTO rating (user_id, recipe_id, score, comment) VALUES ($1, $2, $3, $4)',
-                [userId, recipeId, score, comment]
-            );
+            await prisma.rating.create({
+                data: {
+                    user_id: userId,
+                    recipe_id: recipeId,
+                    score: Number(score),
+                    comment: comment ?? null,
+                },
+            });
         }
 
         // Hook cập nhật thành tựu
         updateAchievementProgress(userId, 'REVIEW_COUNT').catch(console.error);
 
         // Lấy lại thông số trung bình để trả về cập nhật UI
-        const stats = await db.query(
-            `SELECT
-                COALESCE(ROUND(AVG(score)::numeric, 1), 0) AS avg_rating,
-                COUNT(*) AS rating_count
-             FROM rating
-             WHERE recipe_id = $1`,
-            [recipeId]
-        );
+        const stats = await prisma.rating.aggregate({
+            where: { recipe_id: recipeId },
+            _avg: { score: true },
+            _count: { _all: true },
+        });
+
+        const avgRating = stats._avg?.score !== null && stats._avg?.score !== undefined
+            ? Math.round(stats._avg.score * 10) / 10
+            : 0;
+        const ratingCount = stats._count?._all || 0;
 
         return res.json({
             status: 'success',
             message: 'Đánh giá thành công',
-            avg_rating: stats.rows[0].avg_rating,
-            rating_count: stats.rows[0].rating_count
+            avg_rating: avgRating,
+            rating_count: ratingCount,
         });
     } catch (error) {
         console.error('❌ Lỗi gửi đánh giá:', error.message);
@@ -261,18 +275,19 @@ const getFavoriteStatus = async (req, res) => {
             return res.status(400).json({ error: 'ID công thức không hợp lệ' });
         }
 
-        const result = await db.query(
-            `SELECT 1
-             FROM favorite_recipe
-             WHERE user_id = $1
-               AND recipe_id = $2
-             LIMIT 1`,
-            [req.authUser.user_id, recipeId]
-        );
+        const fav = await prisma.favorite_recipe.findUnique({
+            where: {
+                user_id_recipe_id: {
+                    user_id: req.authUser.user_id,
+                    recipe_id: recipeId,
+                },
+            },
+            select: { recipe_id: true },
+        });
 
         return res.json({
             status: 'success',
-            isFavorite: result.rows.length > 0,
+            isFavorite: Boolean(fav),
         });
     } catch (error) {
         console.error('❌ Lỗi API favorite-status:', error.message);
@@ -333,44 +348,35 @@ const submitRecipe = async (req, res) => {
             return res.status(400).json({ status: 'error', message: 'Thời gian nấu phải là số nguyên lớn hơn 0 (phút)' });
         }
 
-        const insertResult = await db.query(
-            `INSERT INTO recipe_submission (
-                submitter_id,
-                title,
-                description,
-                ingredients_json,
-                steps_json,
-                dish_type,
-                image_url,
-                temp_image_path,
-                total_calories,
-                cooking_time,
-                difficulty,
-                status,
-                created_at,
-                updated_at
-            )
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'PENDING',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
-            RETURNING submission_id, status, created_at`,
-            [
-                req.authUser.user_id,
-                normalizedTitle,
-                String(description || '').trim() || null,
-                JSON.stringify(normalizedIngredients),
-                JSON.stringify(normalizedSteps),
-                normalizedDishType,
-                uploadedTempImagePath ? null : (String(image_url || '').trim() || null),
-                uploadedTempImagePath,
-                normalizedTotalCalories,
-                normalizedCookingTime,
-                normalizedDifficulty,
-            ]
-        );
+        const now = new Date();
+        const submission = await prisma.recipe_submission.create({
+            data: {
+                submitter_id: req.authUser.user_id,
+                title: normalizedTitle,
+                description: String(description || '').trim() || null,
+                ingredients_json: normalizedIngredients,
+                steps_json: normalizedSteps,
+                dish_type: normalizedDishType,
+                image_url: uploadedTempImagePath ? null : (String(image_url || '').trim() || null),
+                temp_image_path: uploadedTempImagePath,
+                total_calories: normalizedTotalCalories,
+                cooking_time: normalizedCookingTime,
+                difficulty: normalizedDifficulty,
+                status: 'PENDING',
+                created_at: now,
+                updated_at: now,
+            },
+            select: {
+                submission_id: true,
+                status: true,
+                created_at: true,
+            },
+        });
 
         return res.status(201).json({
             status: 'success',
             message: 'Đã gửi công thức chờ admin duyệt',
-            submission: insertResult.rows[0],
+            submission,
         });
     } catch (error) {
         if (uploadedTempImagePath) {
@@ -386,27 +392,26 @@ const getMySubmissions = async (req, res) => {
     try {
         await ensureRecipeSubmissionTableReady();
 
-        const result = await db.query(
-            `SELECT
-                rs.submission_id,
-                rs.title,
-                rs.description,
-                rs.status,
-                rs.reject_reason,
-                rs.created_at,
-                rs.reviewed_at,
-                rs.linked_recipe_id,
-                rs.total_calories,
-                rs.cooking_time,
-                rs.difficulty,
-                rs.dish_type
-             FROM recipe_submission rs
-             WHERE rs.submitter_id = $1
-             ORDER BY rs.created_at DESC`,
-            [req.authUser.user_id]
-        );
+        const rows = await prisma.recipe_submission.findMany({
+            where: { submitter_id: req.authUser.user_id },
+            select: {
+                submission_id: true,
+                title: true,
+                description: true,
+                status: true,
+                reject_reason: true,
+                created_at: true,
+                reviewed_at: true,
+                linked_recipe_id: true,
+                total_calories: true,
+                cooking_time: true,
+                difficulty: true,
+                dish_type: true,
+            },
+            orderBy: { created_at: 'desc' },
+        });
 
-        return res.json({ status: 'success', submissions: result.rows });
+        return res.json({ status: 'success', submissions: normalizePrismaResult(rows) });
     } catch (error) {
         console.error('❌ Lỗi lấy recipe submission của user:', error.message);
         return res.status(500).json({ status: 'error', message: 'Lỗi server khi tải trạng thái duyệt' });
@@ -421,38 +426,35 @@ const addFavorite = async (req, res) => {
             return res.status(400).json({ error: 'ID công thức không hợp lệ' });
         }
 
-        const recipeResult = await db.query(
-            `SELECT recipe_id
-             FROM recipe
-             WHERE recipe_id = $1
-             LIMIT 1`,
-            [recipeId]
-        );
-        if (!recipeResult.rows.length) {
+        const recipe = await prisma.recipe.findUnique({
+            where: { recipe_id: recipeId },
+            select: { recipe_id: true },
+        });
+        if (!recipe) {
             return res.status(404).json({ error: 'Không tìm thấy công thức' });
         }
 
-        await db.query(
-            `INSERT INTO favorite_recipe (user_id, recipe_id)
-             VALUES ($1, $2)
-             ON CONFLICT (user_id, recipe_id) DO NOTHING`,
-            [req.authUser.user_id, recipeId]
-        );
+        await prisma.favorite_recipe.createMany({
+            data: [
+                {
+                    user_id: req.authUser.user_id,
+                    recipe_id: recipeId,
+                },
+            ],
+            skipDuplicates: true,
+        });
 
         // Hook cập nhật thành tựu
         updateAchievementProgress(req.authUser.user_id, 'FAVORITE_COUNT').catch(console.error);
 
-        const likeCountResult = await db.query(
-            `SELECT COUNT(*)::int AS like_count
-             FROM favorite_recipe
-             WHERE recipe_id = $1`,
-            [recipeId]
-        );
+        const likeCount = await prisma.favorite_recipe.count({
+            where: { recipe_id: recipeId },
+        });
 
         return res.json({
             status: 'success',
             isFavorite: true,
-            likeCount: likeCountResult.rows[0]?.like_count || 0,
+            likeCount,
         });
     } catch (error) {
         console.error('❌ Lỗi API add favorite:', error.message);
@@ -468,24 +470,21 @@ const removeFavorite = async (req, res) => {
             return res.status(400).json({ error: 'ID công thức không hợp lệ' });
         }
 
-        await db.query(
-            `DELETE FROM favorite_recipe
-             WHERE user_id = $1
-               AND recipe_id = $2`,
-            [req.authUser.user_id, recipeId]
-        );
+        await prisma.favorite_recipe.deleteMany({
+            where: {
+                user_id: req.authUser.user_id,
+                recipe_id: recipeId,
+            },
+        });
 
-        const likeCountResult = await db.query(
-            `SELECT COUNT(*)::int AS like_count
-             FROM favorite_recipe
-             WHERE recipe_id = $1`,
-            [recipeId]
-        );
+        const likeCount = await prisma.favorite_recipe.count({
+            where: { recipe_id: recipeId },
+        });
 
         return res.json({
             status: 'success',
             isFavorite: false,
-            likeCount: likeCountResult.rows[0]?.like_count || 0,
+            likeCount,
         });
     } catch (error) {
         console.error('❌ Lỗi API remove favorite:', error.message);

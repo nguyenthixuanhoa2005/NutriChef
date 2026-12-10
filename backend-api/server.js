@@ -5,6 +5,7 @@ require('dotenv').config();
 const cors = require('cors');
 
 const errorHandler = require('./src/errors/errorHandler');
+const { prisma } = require('./src/config/db');
 const {
     ensureIngredientSoftDeleteReady,
     ensureAchievementTablesReady,
@@ -72,7 +73,10 @@ process.on('uncaughtException', (error) => {
 
 process.on('SIGINT', () => {
     console.log('🛑 Đang tắt server...');
-    server.close(() => {
+    server.close(async () => {
+        try {
+            await prisma.$disconnect();
+        } catch (_) {}
         console.log('✅ Server đã tắt.');
         process.exit(0);
     });

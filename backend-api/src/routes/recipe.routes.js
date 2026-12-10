@@ -24,7 +24,7 @@ const {
     removeFavorite,
 } = require('../controllers/recipeController');
 
-const db = require('../config/db');
+const { prisma } = require('../config/db');
 
 // Public
 router.get('/trending', getTrending);
@@ -36,7 +36,7 @@ router.get('/:id/ratings', getRatings);
 router.get('/:id/favorite-status', authenticateAccessToken, getFavoriteStatus);
 
 // Auth required
-router.post('/recommend', createRecipeRecommendHandler(db, recommendRecipesByIngredientIds));
+router.post('/recommend', createRecipeRecommendHandler(prisma, recommendRecipesByIngredientIds));
 router.post('/submissions', authenticateAccessToken, upload.single('image'), submitRecipe);
 router.post('/:id/ratings', authenticateAccessToken, submitRating);
 router.post('/:id/favorite', authenticateAccessToken, addFavorite);

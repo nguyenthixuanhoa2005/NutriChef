@@ -1,7 +1,7 @@
 'use strict';
 
 const fs = require('fs');
-const db = require('../config/db');
+const { prisma, normalizePrismaResult } = require('../config/db');
 
 // POST /api/webhooks/sepay
 const sepayWebhook = async (req, res) => {
@@ -26,7 +26,7 @@ Body: ${JSON.stringify(req.body, null, 2)}
         referenceCode,
         transactionDate,
         transfer_date,
-        transaction_id
+        transaction_id,
     } = req.body || {};
 
     // Support field names từ SePay
@@ -38,14 +38,23 @@ Body: ${JSON.stringify(req.body, null, 2)}
         return res.json({ status: 'ignored', message: 'No content found' });
     }
 
+    const trimmedContent = String(content).trim();
+
     // 1. Tìm giao dịch PENDING hoặc đang xử lý
     // Tìm kiếm: internal_reference match hoặc content chứa internal_reference
-    const paymentResult = await db.query(
-        "SELECT * FROM payment WHERE (internal_reference = $1 OR internal_reference ILIKE '%' || $1 || '%' OR $1 ILIKE '%' || internal_reference || '%') ORDER BY create_at DESC LIMIT 1",
-        [content.trim()]
-    );
+    const paymentRows = await prisma.$queryRaw`
+        SELECT *
+        FROM payment
+        WHERE (
+            internal_reference = ${trimmedContent}
+            OR internal_reference ILIKE '%' || ${trimmedContent} || '%'
+            OR ${trimmedContent} ILIKE '%' || internal_reference || '%'
+        )
+        ORDER BY create_at DESC
+        LIMIT 1
+    `;
 
-    const payment = paymentResult.rows[0];
+    const payment = normalizePrismaResult(paymentRows[0]);
 
     if (!payment) {
         console.warn(`⚠️ Không tìm thấy giao dịch khớp với nội dung: ${content}`);
@@ -56,7 +65,7 @@ Body: ${JSON.stringify(req.body, null, 2)}
 
     // Nếu đã xử lý rồi thì bỏ qua
     if (payment.status === 'SUCCESS') {
-        console.log(`ℹ️ Payment đã xử lý thành công trước đó`);
+        console.log('ℹ️ Payment đã xử lý thành công trước đó');
         return res.json({ status: 'already_processed', message: 'Payment already successful' });
     }
 
@@ -67,50 +76,69 @@ Body: ${JSON.stringify(req.body, null, 2)}
         return res.json({ status: 'error', message: 'Amount mismatch' });
     }
 
-    const client = await db.getClient();
     try {
-        await client.query('BEGIN');
+        await prisma.$transaction(async (tx) => {
+            const parsedDate = txDate ? new Date(txDate) : new Date();
+            const paidAt = Number.isNaN(parsedDate.getTime()) ? new Date() : parsedDate;
 
-        // 3. Cập nhật trạng thái giao dịch
-        await client.query(
-            `UPDATE payment
-             SET status = 'SUCCESS',
-                 transaction_code = $1,
-                 paid_at = $2
-             WHERE payment_id = $3`,
-            [txId || `SEPAY_${Date.now()}`, txDate || new Date(), payment.payment_id]
-        );
+            // 3. Cập nhật trạng thái giao dịch
+            await tx.payment.update({
+                where: { payment_id: payment.payment_id },
+                data: {
+                    status: 'SUCCESS',
+                    transaction_code: txId ? String(txId) : `SEPAY_${Date.now()}`,
+                    paid_at: paidAt,
+                },
+            });
 
-        // 4. Lấy thông tin gói
-        const planResult = await client.query('SELECT duration_days FROM premium_plan WHERE plan_id = $1', [payment.plan_id]);
-        const durationDays = planResult.rows[0]?.duration_days || 30;
+            // 4. Lấy thông tin gói
+            const plan = payment.plan_id
+                ? await tx.premium_plan.findUnique({
+                      where: { plan_id: payment.plan_id },
+                      select: { duration_days: true },
+                  })
+                : null;
+            const durationDays = plan?.duration_days || 30;
+            const startDate = new Date();
+            const endDate = new Date(startDate.getTime() + durationDays * 24 * 60 * 60 * 1000);
 
-        // 5. Thêm vào lịch sử Premium
-        await client.query(
-            `INSERT INTO user_premium_history (user_id, plan_id, payment_id, start_date, end_date)
-             VALUES ($1, $2, $3, NOW(), NOW() + ($4 || ' days')::interval)
-             ON CONFLICT (payment_id) DO NOTHING`,
-            [payment.user_id, payment.plan_id, payment.payment_id, durationDays]
-        );
+            // 5. Thêm vào lịch sử Premium
+            await tx.user_premium_history.createMany({
+                data: [
+                    {
+                        user_id: payment.user_id,
+                        plan_id: payment.plan_id,
+                        payment_id: payment.payment_id,
+                        start_date: startDate,
+                        end_date: endDate,
+                    },
+                ],
+                skipDuplicates: true,
+            });
 
-        // 6. Gán Role PREMIUM_USER
-        await client.query(
-            `INSERT INTO user_role (user_id, role_id)
-             SELECT $1, role_id FROM role WHERE role_name = 'PREMIUM_USER'
-             ON CONFLICT DO NOTHING`,
-            [payment.user_id]
-        );
+            // 6. Gán Role PREMIUM_USER
+            const premiumRole = await tx.role.findFirst({
+                where: { role_name: 'PREMIUM_USER' },
+                select: { role_id: true },
+            });
+            if (premiumRole && payment.user_id) {
+                await tx.user_role.createMany({
+                    data: [
+                        {
+                            user_id: payment.user_id,
+                            role_id: premiumRole.role_id,
+                        },
+                    ],
+                    skipDuplicates: true,
+                });
+            }
+        });
 
-        await client.query('COMMIT');
         console.log(`✅ Nâng cấp thành công cho User ID: ${payment.user_id}`);
         res.json({ status: 'success', message: 'Payment processed successfully' });
-
     } catch (error) {
-        await client.query('ROLLBACK');
         console.error('❌ Lỗi xử lý Webhook SePay:', error.message);
         res.status(500).json({ status: 'error', message: 'Internal server error' });
-    } finally {
-        client.release();
     }
 };
 

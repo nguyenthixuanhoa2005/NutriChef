@@ -1,0 +1,283 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model app_user {
+  user_id               Int                     @id @default(autoincrement())
+  email                 String                  @db.VarChar(100)
+  password_hash         String                  @db.VarChar(255)
+  full_name             String?                 @db.VarChar(100)
+  avatar_url            String?                 @db.VarChar(255)
+  status                String?                 @default("ACTIVE") @db.VarChar(40)
+  create_at             DateTime?               @default(now()) @db.Timestamp(6)
+  deleted_at            DateTime?               @db.Timestamp(6)
+  equipped_title        String?                 @db.VarChar(100)
+
+  user_roles            user_role[]
+  refresh_tokens        refresh_token[]
+  payments              payment[]
+  user_premium_histories user_premium_history[]
+  recipes               recipe[]
+  ratings               rating[]
+  meal_sets             meal_set[]
+  favorite_recipes      favorite_recipe[]
+  favorite_meal_sets    favorite_meal_set[]
+  user_preference       user_preference?
+  recommendation_logs   recommendation_log[]
+  user_achievements     user_achievement[]
+  submitted_recipes     recipe_submission[]     @relation("Submitter")
+  reviewed_submissions  recipe_submission[]     @relation("Reviewer")
+}
+
+model role {
+  role_id    Int         @id @default(autoincrement())
+  role_name  String      @unique @db.VarChar(50)
+  user_roles user_role[]
+}
+
+model user_role {
+  user_id  Int
+  role_id  Int
+  app_user app_user @relation(fields: [user_id], references: [user_id])
+  role     role     @relation(fields: [role_id], references: [role_id])
+
+  @@id([user_id, role_id])
+}
+
+model refresh_token {
+  token_id    Int       @id @default(autoincrement())
+  user_id     Int
+  token       String
+  expired_at  DateTime  @db.Timestamp(6)
+  device_info String?   @db.VarChar(100)
+  ip_address  String?   @db.VarChar(50)
+  is_revoked  Boolean?  @default(false)
+  create_at   DateTime? @default(now()) @db.Timestamp(6)
+
+  app_user    app_user  @relation(fields: [user_id], references: [user_id])
+}
+
+model premium_plan {
+  plan_id                Int                    @id @default(autoincrement())
+  plan_name              String                 @db.VarChar(50)
+  price                  Decimal                @db.Decimal(10, 2)
+  duration_days          Int
+  description            String?
+  is_active              Boolean?               @default(true)
+
+  payments               payment[]
+  user_premium_histories user_premium_history[]
+}
+
+model payment {
+  payment_id           Int                   @id @default(autoincrement())
+  user_id              Int?
+  plan_id              Int?
+  amount               Decimal?              @db.Decimal(10, 2)
+  internal_reference   String                @unique @db.VarChar(100)
+  transaction_code     String?               @db.VarChar(100)
+  status               String?               @default("PENDING") @db.VarChar(20)
+  paid_at              DateTime?             @db.Timestamp(6)
+  create_at            DateTime?             @default(now()) @db.Timestamp(6)
+
+  app_user             app_user?             @relation(fields: [user_id], references: [user_id])
+  premium_plan         premium_plan?         @relation(fields: [plan_id], references: [plan_id])
+  user_premium_history user_premium_history?
+}
+
+model user_premium_history {
+  history_id   Int           @id @default(autoincrement())
+  user_id      Int?
+  plan_id      Int?
+  payment_id   Int           @unique
+  start_date   DateTime?     @db.Timestamp(6)
+  end_date     DateTime?     @db.Timestamp(6)
+
+  app_user     app_user?     @relation(fields: [user_id], references: [user_id])
+  premium_plan premium_plan? @relation(fields: [plan_id], references: [plan_id])
+  payment      payment       @relation(fields: [payment_id], references: [payment_id])
+}
+
+model ingredient {
+  ingredient_id          Int                     @id @default(autoincrement())
+  name                   String                  @db.VarChar(100)
+  type                   String?                 @db.VarChar(20)
+  image_url              String?                 @db.VarChar(500)
+  is_common              Boolean?                @default(false)
+  status                 String?                 @default("ACTIVE") @db.VarChar(20)
+  keywords               String?
+  create_at              DateTime?               @default(now()) @db.Timestamp(6)
+
+  recipe_ingredient_maps recipe_ingredient_map[]
+}
+
+model recipe {
+  recipe_id              Int                     @id @default(autoincrement())
+  author_id              Int?
+  title                  String                  @db.VarChar(150)
+  description            String?
+  ingredients_json       Json
+  steps_json             Json
+  dish_type              String?                 @db.VarChar(100)
+  image_url              String?                 @db.VarChar(500)
+  total_calories         Decimal?                @db.Decimal(6, 2)
+  cooking_time           Int?
+  difficulty             String?                 @db.VarChar(20)
+  created_at             DateTime?               @default(now()) @db.Timestamp(6)
+  status                 String?                 @default("APPROVED") @db.VarChar(20)
+
+  app_user               app_user?               @relation(fields: [author_id], references: [user_id])
+  recipe_ingredient_maps recipe_ingredient_map[]
+  ratings                rating[]
+  meal_set_recipes       meal_set_recipe[]
+  favorite_recipes       favorite_recipe[]
+  recipe_submissions     recipe_submission[]
+}
+
+model recipe_ingredient_map {
+  recipe_id     Int
+  ingredient_id Int
+
+  recipe     recipe     @relation(fields: [recipe_id], references: [recipe_id], onDelete: Cascade)
+  ingredient ingredient @relation(fields: [ingredient_id], references: [ingredient_id], onDelete: Cascade)
+
+  @@id([recipe_id, ingredient_id])
+}
+
+model rating {
+  rating_id  Int       @id @default(autoincrement())
+  user_id    Int?
+  recipe_id  Int?
+  score      Int?
+  comment    String?
+  created_at DateTime? @default(now()) @db.Timestamp(6)
+
+  app_user   app_user? @relation(fields: [user_id], references: [user_id])
+  recipe     recipe?   @relation(fields: [recipe_id], references: [recipe_id])
+}
+
+model meal_set {
+  meal_set_id        Int                 @id @default(autoincrement())
+  name               String?             @db.VarChar(100)
+  target_calories    Decimal?            @db.Decimal(6, 2)
+  meal_type          String?             @db.VarChar(50)
+  user_id            Int?
+  total_calories     Decimal?            @default(0) @db.Decimal(10, 2)
+  image_url          String?             @db.VarChar(500)
+  goal_type          String?             @db.VarChar(20)
+  created_at         DateTime?           @default(now()) @db.Timestamp(6)
+
+  app_user           app_user?           @relation(fields: [user_id], references: [user_id])
+  meal_set_recipes   meal_set_recipe[]
+  favorite_meal_sets favorite_meal_set[]
+}
+
+model meal_set_recipe {
+  meal_set_id Int
+  recipe_id   Int
+
+  meal_set meal_set @relation(fields: [meal_set_id], references: [meal_set_id])
+  recipe   recipe   @relation(fields: [recipe_id], references: [recipe_id])
+
+  @@id([meal_set_id, recipe_id])
+}
+
+model favorite_recipe {
+  user_id   Int
+  recipe_id Int
+
+  app_user app_user @relation(fields: [user_id], references: [user_id])
+  recipe   recipe   @relation(fields: [recipe_id], references: [recipe_id])
+
+  @@id([user_id, recipe_id])
+}
+
+model favorite_meal_set {
+  user_id     Int
+  meal_set_id Int
+  saved_at    DateTime? @default(now()) @db.Timestamp(6)
+
+  app_user app_user @relation(fields: [user_id], references: [user_id])
+  meal_set meal_set @relation(fields: [meal_set_id], references: [meal_set_id])
+
+  @@id([user_id, meal_set_id])
+}
+
+model user_preference {
+  user_id            Int      @id
+  diet_type          String?  @db.VarChar(50)
+  allergy            String?
+  dislike_ingredient String?
+  current_goal       String?  @db.VarChar(20)
+  target_calories    Decimal? @db.Decimal(6, 2)
+
+  app_user app_user @relation(fields: [user_id], references: [user_id])
+}
+
+model recommendation_log {
+  log_id     Int       @id @default(autoincrement())
+  user_id    Int?
+  input_data Json?     @db.Json
+  result     Json?     @db.Json
+  created_at DateTime? @default(now()) @db.Timestamp(6)
+  input_type String?   @db.VarChar(20)
+
+  app_user   app_user? @relation(fields: [user_id], references: [user_id])
+}
+
+model achievement {
+  achievement_id    Int                @id @default(autoincrement())
+  name              String             @db.VarChar(100)
+  description       String?
+  criteria_type     String             @db.VarChar(50)
+  criteria_value    Int
+  title_reward      String?            @db.VarChar(100)
+  icon_url          String?            @db.VarChar(255)
+  created_at        DateTime?          @default(now()) @db.Timestamp(6)
+
+  user_achievements user_achievement[]
+}
+
+model user_achievement {
+  user_id        Int
+  achievement_id Int
+  progress       Int?        @default(0)
+  is_completed   Boolean?    @default(false)
+  completed_at   DateTime?   @db.Timestamp(6)
+
+  app_user    app_user    @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+  achievement achievement @relation(fields: [achievement_id], references: [achievement_id], onDelete: Cascade)
+
+  @@id([user_id, achievement_id])
+}
+
+model recipe_submission {
+  submission_id    Int       @id @default(autoincrement())
+  submitter_id     Int
+  title            String    @db.VarChar(150)
+  description      String?
+  ingredients_json Json
+  steps_json       Json
+  dish_type        String?   @db.VarChar(100)
+  image_url        String?   @db.VarChar(500)
+  temp_image_path  String?   @db.VarChar(500)
+  total_calories   Decimal?  @db.Decimal(6, 2)
+  cooking_time     Int?
+  difficulty       String?   @db.VarChar(20)
+  status           String    @default("PENDING") @db.VarChar(20)
+  reject_reason    String?
+  reviewed_by      Int?
+  reviewed_at      DateTime? @db.Timestamp(6)
+  linked_recipe_id Int?
+  created_at       DateTime? @default(now()) @db.Timestamp(6)
+  updated_at       DateTime? @default(now()) @db.Timestamp(6)
+
+  submitter     app_user  @relation("Submitter", fields: [submitter_id], references: [user_id])
+  reviewer      app_user? @relation("Reviewer", fields: [reviewed_by], references: [user_id])
+  linked_recipe recipe?   @relation(fields: [linked_recipe_id], references: [recipe_id])
+}

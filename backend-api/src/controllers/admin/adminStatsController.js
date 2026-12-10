@@ -1,6 +1,6 @@
 'use strict';
 
-const db = require('../../config/db');
+const { prisma } = require('../../config/db');
 const { ensureAdminRole } = require('../../middlewares/auth');
 
 // GET /api/admin/stats
@@ -9,29 +9,48 @@ const getStats = async (req, res) => {
         return;
     }
 
-    const userCount = await db.query("SELECT COUNT(*) FROM app_user WHERE status != 'DELETED'");
-    const recipeCount = await db.query("SELECT COUNT(*) FROM recipe WHERE status != 'HIDDEN'");
-    const pendingCount = await db.query("SELECT COUNT(*) FROM recipe_submission WHERE status = 'PENDING'");
-    const ingredientCount = await db.query("SELECT COUNT(*) FROM ingredient WHERE status = 'ACTIVE'");
+    const [totalUsers, totalRecipes, pendingSubmissions, totalIngredients, recentRecipes] = await Promise.all([
+        prisma.app_user.count({
+            where: { NOT: { status: 'DELETED' } },
+        }),
+        prisma.recipe.count({
+            where: { NOT: { status: 'HIDDEN' } },
+        }),
+        prisma.recipe_submission.count({
+            where: { status: 'PENDING' },
+        }),
+        prisma.ingredient.count({
+            where: { status: 'ACTIVE' },
+        }),
+        prisma.recipe.findMany({
+            where: { NOT: { status: 'HIDDEN' } },
+            select: {
+                title: true,
+                created_at: true,
+                app_user: {
+                    select: { full_name: true },
+                },
+            },
+            orderBy: { created_at: 'desc' },
+            take: 5,
+        }),
+    ]);
 
-    const recentRecipes = await db.query(`
-        SELECT r.title, r.created_at, COALESCE(u.full_name, 'NutriChef') as author_name
-        FROM recipe r
-        LEFT JOIN app_user u ON u.user_id = r.author_id
-        WHERE r.status != 'HIDDEN'
-        ORDER BY r.created_at DESC
-        LIMIT 5
-    `);
+    const recentActivities = recentRecipes.map((r) => ({
+        title: r.title,
+        created_at: r.created_at,
+        author_name: r.app_user?.full_name || 'NutriChef',
+    }));
 
     res.json({
         status: 'success',
         stats: {
-            totalUsers: parseInt(userCount.rows[0].count),
-            totalRecipes: parseInt(recipeCount.rows[0].count),
-            pendingSubmissions: parseInt(pendingCount.rows[0].count),
-            totalIngredients: parseInt(ingredientCount.rows[0].count)
+            totalUsers,
+            totalRecipes,
+            pendingSubmissions,
+            totalIngredients,
         },
-        recentActivities: recentRecipes.rows
+        recentActivities,
     });
 };
 

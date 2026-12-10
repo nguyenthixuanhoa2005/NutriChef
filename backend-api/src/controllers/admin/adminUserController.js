@@ -1,7 +1,7 @@
 'use strict';
 
 const bcrypt = require('bcryptjs');
-const db = require('../../config/db');
+const { prisma } = require('../../config/db');
 const AppError = require('../../errors/AppError');
 const { ensureAdminRole } = require('../../middlewares/auth');
 
@@ -9,28 +9,33 @@ const { ensureAdminRole } = require('../../middlewares/auth');
 const listUsers = async (req, res) => {
     if (!(await ensureAdminRole(req, res))) return;
 
-    const result = await db.query(
-        `SELECT
-            u.user_id as id,
-            u.email,
-            u.full_name,
-            u.avatar_url as avatar,
-            u.status,
-            u.create_at as created_at,
-            string_agg(r.role_name, ',') as roles
-         FROM app_user u
-         LEFT JOIN user_role ur ON u.user_id = ur.user_id
-         LEFT JOIN role r ON ur.role_id = r.role_id
-         WHERE u.status != 'DELETED'
-         GROUP BY u.user_id
-         ORDER BY u.create_at DESC`
-    );
+    const rows = await prisma.app_user.findMany({
+        where: { NOT: { status: 'DELETED' } },
+        include: {
+            user_roles: {
+                include: {
+                    role: {
+                        select: { role_name: true },
+                    },
+                },
+            },
+        },
+        orderBy: { create_at: 'desc' },
+    });
 
-    const users = result.rows.map(u => ({
-        ...u,
-        roles: u.roles ? u.roles.split(',') : [],
-        role: u.roles && u.roles.includes('ADMIN') ? 'admin' : 'user'
-    }));
+    const users = rows.map((u) => {
+        const roles = u.user_roles.map((ur) => ur.role?.role_name).filter(Boolean);
+        return {
+            id: u.user_id,
+            email: u.email,
+            full_name: u.full_name,
+            avatar: u.avatar_url,
+            status: u.status,
+            created_at: u.create_at,
+            roles,
+            role: roles.includes('ADMIN') ? 'admin' : 'user',
+        };
+    });
 
     res.json(users);
 };
@@ -44,48 +49,66 @@ const getUserRecipes = async (req, res) => {
         throw new AppError('ID người dùng không hợp lệ', 400);
     }
 
-    const userResult = await db.query(
-        `SELECT user_id, full_name, email, status, create_at
-         FROM app_user
-         WHERE user_id = $1
-         LIMIT 1`,
-        [userId]
-    );
+    const user = await prisma.app_user.findUnique({
+        where: { user_id: userId },
+        select: {
+            user_id: true,
+            full_name: true,
+            email: true,
+            status: true,
+            create_at: true,
+        },
+    });
 
-    if (userResult.rows.length === 0) {
+    if (!user) {
         throw new AppError('Người dùng không tồn tại', 404);
     }
 
-    const recipesResult = await db.query(
-        `SELECT
-            r.recipe_id::text AS item_id,
-            r.title,
-            COALESCE(r.status, 'APPROVED') AS status,
-            r.created_at,
-            'recipe' AS source
-         FROM recipe r
-         WHERE r.author_id = $1
-           AND COALESCE(r.status, 'APPROVED') != 'HIDDEN'
+    const [recipes, submissions] = await Promise.all([
+        prisma.recipe.findMany({
+            where: {
+                author_id: userId,
+                OR: [{ status: null }, { NOT: { status: 'HIDDEN' } }],
+            },
+            select: {
+                recipe_id: true,
+                title: true,
+                status: true,
+                created_at: true,
+            },
+        }),
+        prisma.recipe_submission.findMany({
+            where: { submitter_id: userId },
+            select: {
+                submission_id: true,
+                title: true,
+                status: true,
+                created_at: true,
+            },
+        }),
+    ]);
 
-         UNION ALL
-
-         SELECT
-            rs.submission_id::text AS item_id,
-            rs.title,
-            COALESCE(rs.status, 'PENDING') AS status,
-            rs.created_at,
-            'submission' AS source
-         FROM recipe_submission rs
-         WHERE rs.submitter_id = $1
-
-         ORDER BY created_at DESC`,
-        [userId]
-    );
+    const combined = [
+        ...recipes.map((r) => ({
+            item_id: String(r.recipe_id),
+            title: r.title,
+            status: r.status || 'APPROVED',
+            created_at: r.created_at,
+            source: 'recipe',
+        })),
+        ...submissions.map((rs) => ({
+            item_id: String(rs.submission_id),
+            title: rs.title,
+            status: rs.status || 'PENDING',
+            created_at: rs.created_at,
+            source: 'submission',
+        })),
+    ].sort((a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime());
 
     res.json({
         status: 'success',
-        user: userResult.rows[0],
-        recipes: recipesResult.rows,
+        user,
+        recipes: combined,
     });
 };
 
@@ -108,38 +131,56 @@ const createUser = async (req, res) => {
         throw new AppError('Vui lòng điền đủ Họ tên, Email và Mật khẩu', 400);
     }
 
-    const client = await db.getClient();
-    try {
-        await client.query('BEGIN');
-        const existing = await client.query('SELECT user_id FROM app_user WHERE email = $1', [email]);
-        if (existing.rows.length > 0) throw new AppError('Email đã được sử dụng', 400);
+    const targetRole = String(role || 'USER').toUpperCase();
+
+    const createdUser = await prisma.$transaction(async (tx) => {
+        const existing = await tx.app_user.findFirst({
+            where: { email },
+            select: { user_id: true },
+        });
+        if (existing) throw new AppError('Email đã được sử dụng', 400);
 
         const hashedPassword = await bcrypt.hash(password, 10);
-        const userResult = await client.query(
-            `INSERT INTO app_user (email, password_hash, full_name, status)
-             VALUES ($1, $2, $3, 'ACTIVE')
-             RETURNING user_id, email, full_name, create_at`,
-            [email, hashedPassword, full_name]
-        );
+        const userRow = await tx.app_user.create({
+            data: {
+                email,
+                password_hash: hashedPassword,
+                full_name,
+                status: 'ACTIVE',
+            },
+            select: {
+                user_id: true,
+                email: true,
+                full_name: true,
+                create_at: true,
+            },
+        });
 
-        const userId = userResult.rows[0].user_id;
-        const targetRole = String(role || 'USER').toUpperCase();
-
-        let roleIdResult = await client.query('SELECT role_id FROM role WHERE role_name = $1', [targetRole]);
-        if (roleIdResult.rows.length === 0) {
-            roleIdResult = await client.query('INSERT INTO role (role_name) VALUES ($1) RETURNING role_id', [targetRole]);
+        let roleRecord = await tx.role.findFirst({
+            where: { role_name: targetRole },
+            select: { role_id: true },
+        });
+        if (!roleRecord) {
+            roleRecord = await tx.role.create({
+                data: { role_name: targetRole },
+                select: { role_id: true },
+            });
         }
-        const roleId = roleIdResult.rows[0].role_id;
-        await client.query('INSERT INTO user_role (user_id, role_id) VALUES ($1, $2)', [userId, roleId]);
 
-        await client.query('COMMIT');
-        res.status(201).json({ status: 'success', user: { ...userResult.rows[0], role: role.toLowerCase() } });
-    } catch (error) {
-        await client.query('ROLLBACK');
-        throw error;
-    } finally {
-        client.release();
-    }
+        await tx.user_role.create({
+            data: {
+                user_id: userRow.user_id,
+                role_id: roleRecord.role_id,
+            },
+        });
+
+        return userRow;
+    });
+
+    res.status(201).json({
+        status: 'success',
+        user: { ...createdUser, role: targetRole.toLowerCase() },
+    });
 };
 
 // PUT /api/admin/users/:id
@@ -147,46 +188,57 @@ const updateUser = async (req, res) => {
     if (!(await ensureAdminRole(req, res))) return;
 
     const userId = Number(req.params.id);
+    if (!Number.isInteger(userId) || userId <= 0) {
+        throw new AppError('ID người dùng không hợp lệ', 400);
+    }
     if (!req.body || Object.keys(req.body).length === 0) {
         throw new AppError('Dữ liệu cập nhật trống', 400);
     }
     const body = req.body || {};
     const { email, full_name, role, password } = body;
 
-    const client = await db.getClient();
-    try {
-        await client.query('BEGIN');
-        let query = 'UPDATE app_user SET email = $1, full_name = $2';
-        let params = [email, full_name, userId];
+    await prisma.$transaction(async (tx) => {
+        const existing = await tx.app_user.findUnique({
+            where: { user_id: userId },
+            select: { user_id: true },
+        });
+        if (!existing) throw new AppError('Người dùng không tồn tại', 404);
+
+        const updateData = {
+            email,
+            full_name,
+        };
 
         if (password && password.trim() !== '') {
-            const hashedPassword = await bcrypt.hash(password, 10);
-            query += ', password_hash = $4 WHERE user_id = $3';
-            params.push(hashedPassword);
-        } else {
-            query += ' WHERE user_id = $3';
+            updateData.password_hash = await bcrypt.hash(password, 10);
         }
 
-        const result = await client.query(query, params);
-        if (result.rowCount === 0) throw new AppError('Người dùng không tồn tại', 404);
+        await tx.app_user.update({
+            where: { user_id: userId },
+            data: updateData,
+        });
 
         if (role) {
             const targetRole = String(role).toUpperCase();
-            let roleIdResult = await client.query('SELECT role_id FROM role WHERE role_name = $1', [targetRole]);
-            if (roleIdResult.rows.length > 0) {
-                const roleId = roleIdResult.rows[0].role_id;
-                await client.query('DELETE FROM user_role WHERE user_id = $1', [userId]);
-                await client.query('INSERT INTO user_role (user_id, role_id) VALUES ($1, $2)', [userId, roleId]);
+            const roleRecord = await tx.role.findFirst({
+                where: { role_name: targetRole },
+                select: { role_id: true },
+            });
+            if (roleRecord) {
+                await tx.user_role.deleteMany({
+                    where: { user_id: userId },
+                });
+                await tx.user_role.create({
+                    data: {
+                        user_id: userId,
+                        role_id: roleRecord.role_id,
+                    },
+                });
             }
         }
-        await client.query('COMMIT');
-        res.json({ status: 'success', message: 'Cập nhật thành công' });
-    } catch (error) {
-        await client.query('ROLLBACK');
-        throw error;
-    } finally {
-        client.release();
-    }
+    });
+
+    res.json({ status: 'success', message: 'Cập nhật thành công' });
 };
 
 // DELETE /api/admin/users/:id
@@ -204,12 +256,15 @@ const deleteUser = async (req, res) => {
         throw new AppError('Bạn không thể tự xóa tài khoản của mình', 400);
     }
 
-    const result = await db.query(
-        "UPDATE app_user SET status = 'DELETED', deleted_at = CURRENT_TIMESTAMP WHERE user_id = $1",
-        [userId]
-    );
+    const updated = await prisma.app_user.updateMany({
+        where: { user_id: userId },
+        data: {
+            status: 'DELETED',
+            deleted_at: new Date(),
+        },
+    });
 
-    if (result.rowCount === 0) throw new AppError('Người dùng không tồn tại', 404);
+    if (updated.count === 0) throw new AppError('Người dùng không tồn tại', 404);
 
     res.json({ status: 'success', message: 'Đã xóa người dùng' });
 };

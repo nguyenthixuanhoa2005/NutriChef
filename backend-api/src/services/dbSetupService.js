@@ -1,6 +1,6 @@
 'use strict';
 
-const db = require('../config/db');
+const { prisma } = require('../config/db');
 
 const INGREDIENT_STATUS_ACTIVE = 'ACTIVE';
 const INGREDIENT_STATUS_HIDDEN = 'HIDDEN';
@@ -14,19 +14,17 @@ const ensureIngredientSoftDeleteReady = async () => {
         return;
     }
 
-    await db.query(
+    await prisma.$executeRawUnsafe(
         `ALTER TABLE ingredient
          ADD COLUMN IF NOT EXISTS status VARCHAR(20)
          CHECK (status IN ('ACTIVE', 'HIDDEN'))
          DEFAULT 'ACTIVE'`
     );
 
-    await db.query(
-        `UPDATE ingredient
-         SET status = $1
-         WHERE status IS NULL`,
-        [INGREDIENT_STATUS_ACTIVE]
-    );
+    await prisma.ingredient.updateMany({
+        where: { status: null },
+        data: { status: INGREDIENT_STATUS_ACTIVE },
+    });
 
     ingredientSoftDeleteReady = true;
 };
@@ -36,7 +34,7 @@ const ensureRecipeSubmissionTableReady = async () => {
         return;
     }
 
-    await db.query(
+    await prisma.$executeRawUnsafe(
         `CREATE TABLE IF NOT EXISTS recipe_submission (
             submission_id SERIAL PRIMARY KEY,
             submitter_id INT NOT NULL REFERENCES app_user(user_id),
@@ -61,7 +59,7 @@ const ensureRecipeSubmissionTableReady = async () => {
         )`
     );
 
-    await db.query(
+    await prisma.$executeRawUnsafe(
         `ALTER TABLE recipe_submission
          ADD COLUMN IF NOT EXISTS temp_image_path VARCHAR(500)`
     );
@@ -72,9 +70,11 @@ const ensureRecipeSubmissionTableReady = async () => {
 const ensureAchievementTablesReady = async () => {
     if (achievementTablesReady) return;
 
-    await db.query(`ALTER TABLE app_user ADD COLUMN IF NOT EXISTS equipped_title VARCHAR(100)`);
+    await prisma.$executeRawUnsafe(
+        `ALTER TABLE app_user ADD COLUMN IF NOT EXISTS equipped_title VARCHAR(100)`
+    );
 
-    await db.query(`
+    await prisma.$executeRawUnsafe(`
         CREATE TABLE IF NOT EXISTS achievement (
             achievement_id SERIAL PRIMARY KEY,
             name VARCHAR(100) NOT NULL,
@@ -87,7 +87,7 @@ const ensureAchievementTablesReady = async () => {
         )
     `);
 
-    await db.query(`
+    await prisma.$executeRawUnsafe(`
         CREATE TABLE IF NOT EXISTS user_achievement (
             user_id INT REFERENCES app_user(user_id) ON DELETE CASCADE,
             achievement_id INT REFERENCES achievement(achievement_id) ON DELETE CASCADE,
@@ -98,18 +98,54 @@ const ensureAchievementTablesReady = async () => {
         )
     `);
 
-    // Seed achievements if empty
-    const countRes = await db.query('SELECT COUNT(*) FROM achievement');
-    if (parseInt(countRes.rows[0].count) === 0) {
-        await db.query(`
-            INSERT INTO achievement (name, description, criteria_type, criteria_value, title_reward) VALUES
-            ('Người mới vào bếp', 'Đăng tải 1 công thức được duyệt', 'RECIPE_COUNT', 1, 'Tập sự đầu bếp'),
-            ('Đầu bếp nghiệp dư', 'Đăng tải 5 công thức được duyệt', 'RECIPE_COUNT', 5, 'Đầu bếp nghiệp dư'),
-            ('Vua đầu bếp', 'Đăng tải 20 công thức được duyệt', 'RECIPE_COUNT', 20, 'Vua đầu bếp'),
-            ('Người đánh giá tận tâm', 'Gửi 5 đánh giá cho các công thức', 'REVIEW_COUNT', 5, 'Chuyên gia phê bình'),
-            ('Kẻ sành ăn', 'Lưu 10 công thức vào mục yêu thích', 'FAVORITE_COUNT', 10, 'Kẻ sành ăn'),
-            ('Chuyên gia lên thực đơn', 'Lưu 5 mâm cơm yêu thích', 'MEAL_SET_COUNT', 5, 'Kiến trúc sư món ăn')
-        `);
+    const count = await prisma.achievement.count();
+    if (count === 0) {
+        await prisma.achievement.createMany({
+            data: [
+                {
+                    name: 'Người mới vào bếp',
+                    description: 'Đăng tải 1 công thức được duyệt',
+                    criteria_type: 'RECIPE_COUNT',
+                    criteria_value: 1,
+                    title_reward: 'Tập sự đầu bếp',
+                },
+                {
+                    name: 'Đầu bếp nghiệp dư',
+                    description: 'Đăng tải 5 công thức được duyệt',
+                    criteria_type: 'RECIPE_COUNT',
+                    criteria_value: 5,
+                    title_reward: 'Đầu bếp nghiệp dư',
+                },
+                {
+                    name: 'Vua đầu bếp',
+                    description: 'Đăng tải 20 công thức được duyệt',
+                    criteria_type: 'RECIPE_COUNT',
+                    criteria_value: 20,
+                    title_reward: 'Vua đầu bếp',
+                },
+                {
+                    name: 'Người đánh giá tận tâm',
+                    description: 'Gửi 5 đánh giá cho các công thức',
+                    criteria_type: 'REVIEW_COUNT',
+                    criteria_value: 5,
+                    title_reward: 'Chuyên gia phê bình',
+                },
+                {
+                    name: 'Kẻ sành ăn',
+                    description: 'Lưu 10 công thức vào mục yêu thích',
+                    criteria_type: 'FAVORITE_COUNT',
+                    criteria_value: 10,
+                    title_reward: 'Kẻ sành ăn',
+                },
+                {
+                    name: 'Chuyên gia lên thực đơn',
+                    description: 'Lưu 5 mâm cơm yêu thích',
+                    criteria_type: 'MEAL_SET_COUNT',
+                    criteria_value: 5,
+                    title_reward: 'Kiến trúc sư món ăn',
+                },
+            ],
+        });
     }
 
     achievementTablesReady = true;

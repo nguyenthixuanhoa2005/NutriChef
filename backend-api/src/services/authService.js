@@ -1,6 +1,6 @@
 'use strict';
 
-const db = require('../config/db');
+const { prisma } = require('../config/db');
 
 const sanitizeUser = (row, roles = []) => ({
     userId: row.user_id,
@@ -14,38 +14,53 @@ const sanitizeUser = (row, roles = []) => ({
 });
 
 const getUserRoles = async (userId) => {
-    const roleResult = await db.query(
-        `SELECT r.role_name
-         FROM user_role ur
-         JOIN role r ON ur.role_id = r.role_id
-         WHERE ur.user_id = $1
-         ORDER BY r.role_name`,
-        [userId]
-    );
+    const userRoles = await prisma.user_role.findMany({
+        where: { user_id: Number(userId) },
+        include: {
+            role: {
+                select: { role_name: true },
+            },
+        },
+        orderBy: {
+            role: {
+                role_name: 'asc',
+            },
+        },
+    });
 
-    return roleResult.rows.map((r) => String(r.role_name || '').toUpperCase()).filter(Boolean);
+    return userRoles
+        .map((ur) => String(ur.role?.role_name || '').toUpperCase())
+        .filter(Boolean);
 };
 
 const ensureUserRoleAssigned = async (userId, roleName) => {
     const normalizedRole = String(roleName).toUpperCase();
-    let roleId;
-    const roleRes = await db.query(
-        "SELECT role_id FROM role WHERE UPPER(role_name) = $1 LIMIT 1",
-        [normalizedRole]
-    );
-    if (roleRes.rows.length > 0) {
-        roleId = roleRes.rows[0].role_id;
-    } else {
-        const newRoleRes = await db.query(
-            "INSERT INTO role (role_name) VALUES ($1) RETURNING role_id",
-            [normalizedRole]
-        );
-        roleId = newRoleRes.rows[0].role_id;
+    let roleRecord = await prisma.role.findFirst({
+        where: {
+            role_name: {
+                equals: normalizedRole,
+                mode: 'insensitive',
+            },
+        },
+        select: { role_id: true },
+    });
+
+    if (!roleRecord) {
+        roleRecord = await prisma.role.create({
+            data: { role_name: normalizedRole },
+            select: { role_id: true },
+        });
     }
-    await db.query(
-        "INSERT INTO user_role (user_id, role_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-        [userId, roleId]
-    );
+
+    await prisma.user_role.createMany({
+        data: [
+            {
+                user_id: Number(userId),
+                role_id: roleRecord.role_id,
+            },
+        ],
+        skipDuplicates: true,
+    });
 };
 
 module.exports = {

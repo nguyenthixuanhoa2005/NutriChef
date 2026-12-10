@@ -2,11 +2,8 @@
 
 const axios = require('axios');
 const fs = require('fs');
-const db = require('../config/db');
-const {
-    expandAiKeywords,
-    ensureIngredientSoftDeleteReady: _ensure,
-} = require('../utils/recipeUtils');
+const { prisma } = require('../config/db');
+const { expandAiKeywords } = require('../utils/recipeUtils');
 const {
     ensureIngredientSoftDeleteReady,
     INGREDIENT_STATUS_ACTIVE,
@@ -63,16 +60,26 @@ const detectIngredients = async (req, res) => {
         await ensureIngredientSoftDeleteReady();
 
         // Truy vấn cực kỳ nghiêm ngặt: Chỉ lấy ID nếu tên khớp hoàn toàn
-        const result = await db.query(
-            `SELECT ingredient_id as id, name
-             FROM ingredient
-             WHERE status = $1
-               AND LOWER(name) = ANY(SELECT LOWER(unnest($2::text[])))`,
-            [INGREDIENT_STATUS_ACTIVE, keywordsForLookup]
-        );
+        const matched = await prisma.ingredient.findMany({
+            where: {
+                status: INGREDIENT_STATUS_ACTIVE,
+                OR: keywordsForLookup.map((keyword) => ({
+                    name: { equals: keyword, mode: 'insensitive' },
+                })),
+            },
+            select: {
+                ingredient_id: true,
+                name: true,
+            },
+        });
+
+        const mapped = matched.map((row) => ({
+            id: row.ingredient_id,
+            name: row.name,
+        }));
 
         // Loại bỏ trùng lặp nếu có
-        const uniqueIngredients = result.rows.filter((value, index, self) =>
+        const uniqueIngredients = mapped.filter((value, index, self) =>
             index === self.findIndex((t) => t.id === value.id)
         );
 
@@ -82,9 +89,8 @@ const detectIngredients = async (req, res) => {
             status: 'success',
             ai_text: aiResponse.data.raw_text,
             detected_ingredients: aiKeywords,
-            ingredients: uniqueIngredients
+            ingredients: uniqueIngredients,
         });
-
     } catch (error) {
         const aiStatus = Number(error?.response?.status);
         const aiData = error?.response?.data;
@@ -116,13 +122,11 @@ const getAllIngredientsInternal = async (req, res) => {
     try {
         console.log("🔄 Yêu cầu lấy danh sách nguyên liệu từ AI Service...");
         await ensureIngredientSoftDeleteReady();
-        const result = await db.query(
-            `SELECT name
-             FROM ingredient
-             WHERE status = $1`,
-            [INGREDIENT_STATUS_ACTIVE]
-        );
-        const ingredientNames = result.rows.map(row => row.name);
+        const rows = await prisma.ingredient.findMany({
+            where: { status: INGREDIENT_STATUS_ACTIVE },
+            select: { name: true },
+        });
+        const ingredientNames = rows.map((row) => row.name);
         res.json(ingredientNames);
         console.log(`✅ Đã gửi ${ingredientNames.length} nguyên liệu cho AI Service.`);
     } catch (error) {
@@ -135,17 +139,25 @@ const getAllIngredientsInternal = async (req, res) => {
 const getIngredients = async (req, res) => {
     try {
         await ensureIngredientSoftDeleteReady();
-        const result = await db.query(
-            `SELECT ingredient_id, name, type, image_url, is_common, keywords
-             FROM ingredient
-             WHERE status = $1
-             ORDER BY is_common DESC, ingredient_id ASC`,
-            [INGREDIENT_STATUS_ACTIVE]
-        );
+        const rows = await prisma.ingredient.findMany({
+            where: { status: INGREDIENT_STATUS_ACTIVE },
+            select: {
+                ingredient_id: true,
+                name: true,
+                type: true,
+                image_url: true,
+                is_common: true,
+                keywords: true,
+            },
+            orderBy: [
+                { is_common: 'desc' },
+                { ingredient_id: 'asc' },
+            ],
+        });
 
         res.json({
             status: 'success',
-            ingredients: result.rows,
+            ingredients: rows,
         });
     } catch (error) {
         console.error("❌ Lỗi API ingredients:", error.message);

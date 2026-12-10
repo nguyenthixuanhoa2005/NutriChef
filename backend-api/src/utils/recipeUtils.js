@@ -144,7 +144,7 @@ const normalizeIngredientsJson = (ingredients) => {
         .filter(Boolean);
 };
 
-const enrichIngredientsWithIds = async (client, ingredients) => {
+const enrichIngredientsWithIds = async (prismaClient, ingredients) => {
     if (!Array.isArray(ingredients) || ingredients.length === 0) {
         return [];
     }
@@ -161,14 +161,13 @@ const enrichIngredientsWithIds = async (client, ingredients) => {
 
     const nameToId = new Map();
     if (namesToResolve.length > 0) {
-        const matchedIngredients = await client.query(
-            `SELECT ingredient_id, name
-             FROM ingredient
-             WHERE LOWER(TRIM(name)) = ANY($1::text[])`,
-            [namesToResolve]
-        );
+        const matchedIngredients = await prismaClient.$queryRaw`
+            SELECT ingredient_id, name
+            FROM ingredient
+            WHERE LOWER(TRIM(name)) = ANY(${namesToResolve}::text[])
+        `;
 
-        matchedIngredients.rows.forEach((row) => {
+        matchedIngredients.forEach((row) => {
             const key = normalizeIngredientLookupKey(row.name);
             const id = Number(row.ingredient_id);
             if (key && Number.isInteger(id) && id > 0 && !nameToId.has(key)) {

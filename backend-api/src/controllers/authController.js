@@ -2,7 +2,7 @@
 
 const bcrypt = require('bcryptjs');
 const axios = require('axios');
-const db = require('../config/db');
+const { prisma } = require('../config/db');
 const AppError = require('../errors/AppError');
 const { issueTokenPair, verifyPassword } = require('../middlewares/auth');
 const { sanitizeUser, getUserRoles, ensureUserRoleAssigned } = require('../services/authService');
@@ -27,46 +27,61 @@ const register = async (req, res) => {
         throw new AppError('Mật khẩu phải có ít nhất 6 ký tự, gồm 1 chữ hoa, 1 chữ số và 1 ký tự đặc biệt', 400);
     }
 
-    const client = await db.getClient();
     try {
-        await client.query('BEGIN'); // 1. Bắt đầu Transaction
+        const newUserId = await prisma.$transaction(async (tx) => {
+            // 1. Kiểm tra email tồn tại
+            const existing = await tx.app_user.findFirst({
+                where: {
+                    email: { equals: normalizedEmail, mode: 'insensitive' },
+                },
+                select: { user_id: true },
+            });
+            if (existing) {
+                throw new AppError('Email đã được sử dụng', 400);
+            }
 
-        // 2. Kiểm tra email tồn tại
-        const existing = await client.query('SELECT user_id FROM app_user WHERE LOWER(email) = LOWER($1)', [normalizedEmail]);
-        if (existing.rows.length > 0) {
-            throw new AppError('Email đã được sử dụng', 400);
-        }
+            // 2. Mã hóa mật khẩu
+            const hashedPassword = await bcrypt.hash(plainPassword, 10);
 
-        // 3. Mã hóa mật khẩu
-        const hashedPassword = await bcrypt.hash(plainPassword, 10);
+            // 3. Tạo User và lấy ID thực tế vừa được sinh ra
+            const createdUser = await tx.app_user.create({
+                data: {
+                    email: normalizedEmail,
+                    password_hash: hashedPassword,
+                    full_name: fullName,
+                    status: 'ACTIVE',
+                },
+                select: { user_id: true },
+            });
 
-        // 4. Tạo User và lấy ID thực tế vừa được sinh ra
-        const userResult = await client.query(
-            `INSERT INTO app_user (email, password_hash, full_name, status)
-             VALUES ($1, $2, $3, 'ACTIVE')
-             RETURNING user_id`,
-            [normalizedEmail, hashedPassword, fullName]
-        );
+            // 4. Lấy Role ID cho 'USER'
+            let roleRecord = await tx.role.findFirst({
+                where: {
+                    role_name: { equals: 'USER', mode: 'insensitive' },
+                },
+                select: { role_id: true },
+            });
 
-        const newUserId = userResult.rows[0].user_id;
+            if (!roleRecord) {
+                roleRecord = await tx.role.create({
+                    data: { role_name: 'USER' },
+                    select: { role_id: true },
+                });
+            }
 
-        // 5. Lấy Role ID cho 'USER'
-        let roleId;
-        const roleRes = await client.query("SELECT role_id FROM role WHERE UPPER(role_name) = 'USER' LIMIT 1");
-        if (roleRes.rows.length > 0) {
-            roleId = roleRes.rows[0].role_id;
-        } else {
-            const newRoleRes = await client.query("INSERT INTO role (role_name) VALUES ('USER') RETURNING role_id");
-            roleId = newRoleRes.rows[0].role_id;
-        }
+            // 5. Gán Role dựa trên ID vừa lấy được
+            await tx.user_role.createMany({
+                data: [
+                    {
+                        user_id: createdUser.user_id,
+                        role_id: roleRecord.role_id,
+                    },
+                ],
+                skipDuplicates: true,
+            });
 
-        // 6. Gán Role dựa trên ID vừa lấy được
-        await client.query(
-            "INSERT INTO user_role (user_id, role_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-            [newUserId, roleId]
-        );
-
-        await client.query('COMMIT'); // 7. Lưu mọi thay đổi
+            return createdUser.user_id;
+        });
 
         res.status(201).json({
             status: 'success',
@@ -74,19 +89,18 @@ const register = async (req, res) => {
             user: {
                 userId: newUserId,
                 email: normalizedEmail,
-                fullName: fullName
-            }
+                fullName: fullName,
+            },
         });
     } catch (error) {
-        await client.query('ROLLBACK'); // 8. Nếu lỗi ở bất kỳ bước nào, xóa sạch các lệnh tạm thời
-
-        if (error.code === '23505') {
+        if (error instanceof AppError) {
+            throw error;
+        }
+        if (error.code === 'P2002' || error.code === '23505') {
             throw new AppError('Email này đã được đăng ký. Vui lòng dùng email khác.', 400);
         }
         console.error('❌ Lỗi đăng ký:', error);
         throw new AppError(error.message || 'Có lỗi xảy ra khi đăng ký tài khoản', 500);
-    } finally {
-        client.release();
     }
 };
 
@@ -115,15 +129,22 @@ const login = async (req, res) => {
             });
         }
 
-        const userResult = await db.query(
-            `SELECT user_id, email, password_hash, full_name, avatar_url, status, deleted_at
-             FROM app_user
-             WHERE LOWER(email) = LOWER($1)
-             LIMIT 1`,
-            [normalizedEmail]
-        );
+        const user = await prisma.app_user.findFirst({
+            where: {
+                email: { equals: normalizedEmail, mode: 'insensitive' },
+            },
+            select: {
+                user_id: true,
+                email: true,
+                password_hash: true,
+                full_name: true,
+                avatar_url: true,
+                status: true,
+                equipped_title: true,
+                deleted_at: true,
+            },
+        });
 
-        const user = userResult.rows[0];
         if (!user || user.deleted_at || user.status !== 'ACTIVE') {
             return res.status(401).json({
                 status: 'error',
@@ -194,15 +215,16 @@ const refresh = async (req, res) => {
             });
         }
 
-        const tokenResult = await db.query(
-            `SELECT token_id, user_id, is_revoked, expired_at
-             FROM refresh_token
-             WHERE token = $1
-             LIMIT 1`,
-            [refreshToken]
-        );
+        const tokenRow = await prisma.refresh_token.findFirst({
+            where: { token: refreshToken },
+            select: {
+                token_id: true,
+                user_id: true,
+                is_revoked: true,
+                expired_at: true,
+            },
+        });
 
-        const tokenRow = tokenResult.rows[0];
         if (!tokenRow || tokenRow.is_revoked || new Date(tokenRow.expired_at) <= new Date()) {
             return res.status(401).json({
                 status: 'error',
@@ -217,15 +239,23 @@ const refresh = async (req, res) => {
             });
         }
 
-        const userResult = await db.query(
-            `SELECT user_id, email, password_hash, full_name, avatar_url, status, deleted_at
-             FROM app_user
-             WHERE user_id = $1
-             LIMIT 1`,
-            [payload.sub]
-        );
+        const userId = Number(payload.sub);
+        const user = Number.isInteger(userId) && userId > 0
+            ? await prisma.app_user.findUnique({
+                  where: { user_id: userId },
+                  select: {
+                      user_id: true,
+                      email: true,
+                      password_hash: true,
+                      full_name: true,
+                      avatar_url: true,
+                      status: true,
+                      equipped_title: true,
+                      deleted_at: true,
+                  },
+              })
+            : null;
 
-        const user = userResult.rows[0];
         if (!user || user.status !== 'ACTIVE' || user.deleted_at) {
             return res.status(401).json({
                 status: 'error',
@@ -233,7 +263,10 @@ const refresh = async (req, res) => {
             });
         }
 
-        await db.query('UPDATE refresh_token SET is_revoked = true WHERE token_id = $1', [tokenRow.token_id]);
+        await prisma.refresh_token.update({
+            where: { token_id: tokenRow.token_id },
+            data: { is_revoked: true },
+        });
 
         const tokens = await issueTokenPair(user, req);
         const roles = await getUserRoles(user.user_id);
@@ -256,7 +289,10 @@ const logout = async (req, res) => {
     try {
         const { refreshToken } = req.body || {};
         if (refreshToken) {
-            await db.query('UPDATE refresh_token SET is_revoked = true WHERE token = $1', [refreshToken]);
+            await prisma.refresh_token.updateMany({
+                where: { token: refreshToken },
+                data: { is_revoked: true },
+            });
         }
 
         return res.json({
@@ -322,15 +358,22 @@ const socialGoogle = async (req, res) => {
 
         const normalizedEmail = String(socialProfile.email).trim().toLowerCase();
         const provider = 'google';
-        const userResult = await db.query(
-            `SELECT user_id, email, password_hash, full_name, avatar_url, status, deleted_at
-             FROM app_user
-             WHERE LOWER(email) = LOWER($1)
-             LIMIT 1`,
-            [normalizedEmail]
-        );
+        let user = await prisma.app_user.findFirst({
+            where: {
+                email: { equals: normalizedEmail, mode: 'insensitive' },
+            },
+            select: {
+                user_id: true,
+                email: true,
+                password_hash: true,
+                full_name: true,
+                avatar_url: true,
+                status: true,
+                equipped_title: true,
+                deleted_at: true,
+            },
+        });
 
-        let user = userResult.rows[0];
         if (!user) {
             return res.status(404).json({
                 status: 'error',
@@ -339,22 +382,30 @@ const socialGoogle = async (req, res) => {
             });
         }
 
-        await db.query(
-            `UPDATE app_user
-             SET full_name = COALESCE($2, full_name),
-                 avatar_url = COALESCE($3, avatar_url)
-             WHERE user_id = $1`,
-            [user.user_id, socialProfile.fullName, socialProfile.avatarUrl]
-        );
+        const updateData = {};
+        if (socialProfile.fullName !== null && socialProfile.fullName !== undefined) {
+            updateData.full_name = socialProfile.fullName;
+        }
+        if (socialProfile.avatarUrl !== null && socialProfile.avatarUrl !== undefined) {
+            updateData.avatar_url = socialProfile.avatarUrl;
+        }
 
-        const refreshed = await db.query(
-            `SELECT user_id, email, password_hash, full_name, avatar_url, status, deleted_at
-             FROM app_user
-             WHERE user_id = $1
-             LIMIT 1`,
-            [user.user_id]
-        );
-        user = refreshed.rows[0];
+        if (Object.keys(updateData).length > 0) {
+            user = await prisma.app_user.update({
+                where: { user_id: user.user_id },
+                data: updateData,
+                select: {
+                    user_id: true,
+                    email: true,
+                    password_hash: true,
+                    full_name: true,
+                    avatar_url: true,
+                    status: true,
+                    equipped_title: true,
+                    deleted_at: true,
+                },
+            });
+        }
 
         await ensureUserRoleAssigned(user.user_id, 'USER');
 
@@ -388,20 +439,24 @@ const getMe = async (req, res) => {
         const roles = await getUserRoles(req.authUser.user_id);
 
         // Lấy thông tin gói Premium hiện tại (nếu có)
-        const premiumResult = await db.query(
-            `SELECT uph.end_date, pp.plan_name
-             FROM user_premium_history uph
-             JOIN premium_plan pp ON uph.plan_id = pp.plan_id
-             WHERE uph.user_id = $1 AND uph.end_date > NOW()
-             ORDER BY uph.end_date DESC LIMIT 1`,
-            [req.authUser.user_id]
-        );
+        const activePremium = await prisma.user_premium_history.findFirst({
+            where: {
+                user_id: req.authUser.user_id,
+                end_date: { gt: new Date() },
+            },
+            include: {
+                premium_plan: {
+                    select: { plan_name: true },
+                },
+            },
+            orderBy: { end_date: 'desc' },
+        });
 
         const user = sanitizeUser(req.authUser, roles);
-        if (premiumResult.rows.length > 0) {
+        if (activePremium) {
             user.premium = {
-                planName: premiumResult.rows[0].plan_name,
-                expiryDate: premiumResult.rows[0].end_date
+                planName: activePremium.premium_plan?.plan_name || null,
+                expiryDate: activePremium.end_date,
             };
         }
 

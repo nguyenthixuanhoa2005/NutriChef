@@ -1,60 +1,85 @@
-// Unit test cho adminIngredientService — chức năng thêm nguyên liệu (admin)
+// Unit test cho adminIngredientService — chức năng thêm nguyên liệu (admin) với Prisma
 const {
     addIngredient,
     VALID_INGREDIENT_TYPES,
-    ADD_INGREDIENT_QUERY,
     INGREDIENT_STATUS_ACTIVE,
 } = require('../src/services/adminIngredientService');
 
+const createPrismaMock = ({ existing = null, created = null, error = null } = {}) => ({
+    ingredient: {
+        findFirst: jest.fn().mockResolvedValue(existing),
+        create: error
+            ? jest.fn().mockRejectedValue(error)
+            : jest.fn().mockResolvedValue(created),
+    },
+});
+
 describe('adminIngredientService', () => {
     describe('addIngredient', () => {
-
         // ─── Kiểm tra validation ───────────────────────────────────────────────
 
         test('Lỗi 400 khi thiếu name', async () => {
-            const dbMock = { query: jest.fn() };
+            const prismaMock = createPrismaMock();
 
-            await expect(addIngredient(dbMock, { type: 'VEGETABLE' })).rejects.toMatchObject({
+            await expect(addIngredient(prismaMock, { type: 'VEGETABLE' })).rejects.toMatchObject({
                 statusCode: 400,
                 message: 'Ten va loai nguyen lieu la bat buoc',
             });
 
-            expect(dbMock.query).not.toHaveBeenCalled();
+            expect(prismaMock.ingredient.findFirst).not.toHaveBeenCalled();
+            expect(prismaMock.ingredient.create).not.toHaveBeenCalled();
         });
 
         test('Lỗi 400 khi thiếu type', async () => {
-            const dbMock = { query: jest.fn() };
+            const prismaMock = createPrismaMock();
 
-            await expect(addIngredient(dbMock, { name: 'Cà rốt' })).rejects.toMatchObject({
+            await expect(addIngredient(prismaMock, { name: 'Cà rốt' })).rejects.toMatchObject({
                 statusCode: 400,
                 message: 'Ten va loai nguyen lieu la bat buoc',
             });
 
-            expect(dbMock.query).not.toHaveBeenCalled();
+            expect(prismaMock.ingredient.findFirst).not.toHaveBeenCalled();
+            expect(prismaMock.ingredient.create).not.toHaveBeenCalled();
         });
 
         test('Lỗi 400 khi thiếu cả name lẫn type', async () => {
-            const dbMock = { query: jest.fn() };
+            const prismaMock = createPrismaMock();
 
-            await expect(addIngredient(dbMock, {})).rejects.toMatchObject({
+            await expect(addIngredient(prismaMock, {})).rejects.toMatchObject({
                 statusCode: 400,
                 message: 'Ten va loai nguyen lieu la bat buoc',
             });
 
-            expect(dbMock.query).not.toHaveBeenCalled();
+            expect(prismaMock.ingredient.findFirst).not.toHaveBeenCalled();
+            expect(prismaMock.ingredient.create).not.toHaveBeenCalled();
         });
 
         test('Lỗi 400 khi type không nằm trong danh sách hợp lệ', async () => {
-            const dbMock = { query: jest.fn() };
+            const prismaMock = createPrismaMock();
 
             await expect(
-                addIngredient(dbMock, { name: 'Cà rốt', type: 'INVALID_TYPE' })
+                addIngredient(prismaMock, { name: 'Cà rốt', type: 'INVALID_TYPE' })
             ).rejects.toMatchObject({
                 statusCode: 400,
                 message: 'Loai nguyen lieu khong hop le',
             });
 
-            expect(dbMock.query).not.toHaveBeenCalled();
+            expect(prismaMock.ingredient.findFirst).not.toHaveBeenCalled();
+            expect(prismaMock.ingredient.create).not.toHaveBeenCalled();
+        });
+
+        test('Lỗi 400 khi nguyên liệu đã tồn tại (ACTIVE)', async () => {
+            const prismaMock = createPrismaMock({ existing: { ingredient_id: 5 } });
+
+            await expect(
+                addIngredient(prismaMock, { name: '  Cà rốt  ', type: 'VEGETABLE' })
+            ).rejects.toMatchObject({
+                statusCode: 400,
+                message: 'Nguyen lieu "Cà rốt" da ton tai trong he thong',
+            });
+
+            expect(prismaMock.ingredient.findFirst).toHaveBeenCalledTimes(1);
+            expect(prismaMock.ingredient.create).not.toHaveBeenCalled();
         });
 
         // ─── Kiểm tra gọi DB khi input hợp lệ ────────────────────────────────
@@ -70,11 +95,9 @@ describe('adminIngredientService', () => {
                 status: INGREDIENT_STATUS_ACTIVE,
             };
 
-            const dbMock = {
-                query: jest.fn().mockResolvedValue({ rows: [newIngredient] }),
-            };
+            const prismaMock = createPrismaMock({ existing: null, created: newIngredient });
 
-            const result = await addIngredient(dbMock, {
+            const result = await addIngredient(prismaMock, {
                 name: '  Cà rốt  ',
                 type: 'VEGETABLE',
                 image_url: 'https://example.com/carrot.jpg',
@@ -82,20 +105,34 @@ describe('adminIngredientService', () => {
                 keywords: '  carrot,ca rot  ',
             });
 
-            // Phải gọi db.query đúng 1 lần
-            expect(dbMock.query).toHaveBeenCalledTimes(1);
+            expect(prismaMock.ingredient.findFirst).toHaveBeenCalledWith({
+                where: {
+                    name: { equals: 'Cà rốt', mode: 'insensitive' },
+                    status: INGREDIENT_STATUS_ACTIVE,
+                },
+                select: { ingredient_id: true },
+            });
 
-            // Kiểm tra query SQL và tham số truyền vào
-            expect(dbMock.query).toHaveBeenCalledWith(ADD_INGREDIENT_QUERY, [
-                'Cà rốt',                            // name đã trim
-                'VEGETABLE',
-                'https://example.com/carrot.jpg',
-                true,                                // Boolean(is_common)
-                'carrot,ca rot',                     // keywords đã trim
-                INGREDIENT_STATUS_ACTIVE,
-            ]);
+            expect(prismaMock.ingredient.create).toHaveBeenCalledWith({
+                data: {
+                    name: 'Cà rốt',
+                    type: 'VEGETABLE',
+                    image_url: 'https://example.com/carrot.jpg',
+                    is_common: true,
+                    keywords: 'carrot,ca rot',
+                    status: INGREDIENT_STATUS_ACTIVE,
+                },
+                select: {
+                    ingredient_id: true,
+                    name: true,
+                    type: true,
+                    image_url: true,
+                    is_common: true,
+                    keywords: true,
+                    status: true,
+                },
+            });
 
-            // Kết quả trả về là hàng ingredient mới
             expect(result).toEqual(newIngredient);
         });
 
@@ -110,21 +147,29 @@ describe('adminIngredientService', () => {
                 status: INGREDIENT_STATUS_ACTIVE,
             };
 
-            const dbMock = {
-                query: jest.fn().mockResolvedValue({ rows: [newIngredient] }),
-            };
+            const prismaMock = createPrismaMock({ existing: null, created: newIngredient });
 
-            const result = await addIngredient(dbMock, { name: 'Muối', type: 'SPICE' });
+            const result = await addIngredient(prismaMock, { name: 'Muối', type: 'SPICE' });
 
-            expect(dbMock.query).toHaveBeenCalledTimes(1);
-            expect(dbMock.query).toHaveBeenCalledWith(ADD_INGREDIENT_QUERY, [
-                'Muối',
-                'SPICE',
-                null,   // image_url không truyền → null
-                false,  // is_common không truyền → Boolean(undefined) = false
-                null,   // keywords không truyền → null
-                INGREDIENT_STATUS_ACTIVE,
-            ]);
+            expect(prismaMock.ingredient.create).toHaveBeenCalledWith({
+                data: {
+                    name: 'Muối',
+                    type: 'SPICE',
+                    image_url: null,
+                    is_common: false,
+                    keywords: null,
+                    status: INGREDIENT_STATUS_ACTIVE,
+                },
+                select: {
+                    ingredient_id: true,
+                    name: true,
+                    type: true,
+                    image_url: true,
+                    is_common: true,
+                    keywords: true,
+                    status: true,
+                },
+            });
 
             expect(result).toEqual(newIngredient);
         });
@@ -132,35 +177,32 @@ describe('adminIngredientService', () => {
         // ─── Kiểm tra toàn bộ các type hợp lệ ────────────────────────────────
 
         test.each(VALID_INGREDIENT_TYPES)(
-            'Type "%s" là hợp lệ và gọi db.query thành công',
+            'Type "%s" là hợp lệ và gọi prisma.ingredient.create thành công',
             async (type) => {
-                const dbMock = {
-                    query: jest.fn().mockResolvedValue({
-                        rows: [{ ingredient_id: 1, name: 'Test', type, status: INGREDIENT_STATUS_ACTIVE }],
-                    }),
-                };
+                const prismaMock = createPrismaMock({
+                    existing: null,
+                    created: { ingredient_id: 1, name: 'Test', type, status: INGREDIENT_STATUS_ACTIVE },
+                });
 
                 await expect(
-                    addIngredient(dbMock, { name: 'Test', type })
+                    addIngredient(prismaMock, { name: 'Test', type })
                 ).resolves.toBeDefined();
 
-                expect(dbMock.query).toHaveBeenCalledTimes(1);
+                expect(prismaMock.ingredient.create).toHaveBeenCalledTimes(1);
             }
         );
 
         // ─── Kiểm tra lỗi từ DB được ném ra đúng ─────────────────────────────
 
-        test('Ném lỗi khi db.query thất bại (ví dụ: trùng tên)', async () => {
+        test('Ném lỗi khi prisma.ingredient.create thất bại (ví dụ: trùng tên)', async () => {
             const dbError = new Error('unique constraint violated');
-            const dbMock = {
-                query: jest.fn().mockRejectedValue(dbError),
-            };
+            const prismaMock = createPrismaMock({ existing: null, error: dbError });
 
             await expect(
-                addIngredient(dbMock, { name: 'Cà rốt', type: 'VEGETABLE' })
+                addIngredient(prismaMock, { name: 'Cà rốt', type: 'VEGETABLE' })
             ).rejects.toThrow('unique constraint violated');
 
-            expect(dbMock.query).toHaveBeenCalledTimes(1);
+            expect(prismaMock.ingredient.create).toHaveBeenCalledTimes(1);
         });
     });
 });

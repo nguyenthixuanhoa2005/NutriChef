@@ -122,7 +122,7 @@ const createUser = async (req, res) => {
     console.log('Body:', req.body);
 
     if (!req.body || Object.keys(req.body).length === 0) {
-        throw new AppError('Dữ liệu gửi lên trống (req.body undefined)', 400);
+        throw new AppError('Vui lòng nhập đầy đủ thông tin.', 400);
     }
 
     const body = req.body || {};

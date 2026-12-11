@@ -1,41 +1,32 @@
-import React, { useEffect, useState } from 'react';
-import {
-  ActivityIndicator,
-  Alert,
-  FlatList,
-  Modal,
-  Platform,
-  Pressable,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Alert, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { AppBottomNav, AppHeader, AppAccountMenu } from '../components/AppChrome';
+import {
+  AppButton,
+  AppCard,
+  AppInput,
+  AppModal,
+  COLORS,
+  EmptyState,
+  LoadingState,
+  PageHeader,
+  ScreenShell,
+  THEME,
+} from '../root';
 
-const FONT_REGULAR = Platform.select({
-  ios: 'AvenirNext-Regular',
-  android: 'sans-serif',
-  default: 'system-ui',
-});
-
-const FONT_BOLD = Platform.select({
-  ios: 'AvenirNext-DemiBold',
-  android: 'sans-serif-condensed',
-  default: 'system-ui',
-});
-
-// Helpers for storage keys
 const getShoppingListKey = (userId) => `nutrichef_shopping_list_${userId || 'guest'}`;
+const getPrepListKey = (userId) => `nutrichef_prep_status_${userId || 'guest'}`;
 
 export default function ShoppingListScreen({
   onNavigateShopping,
   isGuest = false,
   user,
   usageCount,
+  canGoBack = false,
+  backLabel = 'Quay lại',
+  onGoBack,
+  onOpenRecipeDetail,
   onLoginPress,
   onSignupPress,
   onRequestLogout,
@@ -49,31 +40,26 @@ export default function ShoppingListScreen({
 }) {
   const [list, setList] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [menuOpen, setMenuOpen] = useState(false);
-  
-  // States for manual adding
   const [modalVisible, setModalVisible] = useState(false);
   const [newItemName, setNewItemName] = useState('');
   const [newItemQty, setNewItemQty] = useState('');
   const [newItemUnit, setNewItemUnit] = useState('');
 
-  useEffect(() => {
-    loadShoppingList();
-  }, []);
-
-  const loadShoppingList = async () => {
+  const loadShoppingList = useCallback(async () => {
     try {
       const storageKey = getShoppingListKey(user?.userId);
       const saved = await AsyncStorage.getItem(storageKey);
-      if (saved) {
-        setList(JSON.parse(saved));
-      }
+      setList(saved ? JSON.parse(saved) : []);
     } catch (e) {
       console.error('Failed to load shopping list', e);
     } finally {
       setLoading(false);
     }
-  };
+  }, [user?.userId]);
+
+  useEffect(() => {
+    loadShoppingList();
+  }, [loadShoppingList]);
 
   const saveShoppingList = async (newList) => {
     try {
@@ -84,13 +70,35 @@ export default function ShoppingListScreen({
     }
   };
 
+  const syncPrepStatusItems = async (entries) => {
+    const validEntries = entries.filter((entry) => entry?.recipeId && entry?.name);
+    if (validEntries.length === 0) return;
+
+    try {
+      const storageKey = getPrepListKey(user?.userId);
+      const saved = await AsyncStorage.getItem(storageKey);
+      const fullStatus = saved ? JSON.parse(saved) : {};
+
+      validEntries.forEach(({ recipeId, name, checked }) => {
+        const key = String(recipeId);
+        if (!fullStatus[key] || typeof fullStatus[key] !== 'object') {
+          fullStatus[key] = {};
+        }
+        fullStatus[key][name] = Boolean(checked);
+      });
+
+      await AsyncStorage.setItem(storageKey, JSON.stringify(fullStatus));
+    } catch (e) {
+      console.error('Failed to sync prep status from shopping list', e);
+    }
+  };
+
   const addItemManually = () => {
     if (!newItemName.trim()) {
       Alert.alert('Thiếu thông tin', 'Vui lòng nhập tên nguyên liệu.');
       return;
     }
 
-    // Kiểm tra số lượng nếu người dùng có nhập
     if (newItemQty.trim()) {
       const qtyNum = parseFloat(newItemQty);
       if (isNaN(qtyNum) || qtyNum <= 0) {
@@ -100,7 +108,7 @@ export default function ShoppingListScreen({
     }
 
     const newItem = {
-      id: Date.now().toString() + Math.random().toString(36).substr(2, 5),
+      id: Date.now().toString() + Math.random().toString(36).slice(2, 7),
       name: newItemName.trim(),
       qty: newItemQty.trim(),
       unit: newItemUnit.trim(),
@@ -111,8 +119,7 @@ export default function ShoppingListScreen({
     const newList = [newItem, ...list];
     setList(newList);
     saveShoppingList(newList);
-    
-    // Reset form
+
     setNewItemName('');
     setNewItemQty('');
     setNewItemUnit('');
@@ -120,14 +127,13 @@ export default function ShoppingListScreen({
   };
 
   const toggleItem = (id) => {
-    const newList = list.map((item) => {
-      if (item.id === id) {
-        return { ...item, checked: !item.checked };
-      }
-      return item;
-    });
+    const targetItem = list.find((item) => item.id === id);
+    const nextChecked = targetItem ? !targetItem.checked : true;
 
-    // Reorder: checked items at bottom
+    const newList = list.map((item) =>
+      item.id === id ? { ...item, checked: !item.checked } : item
+    );
+
     const sorted = [...newList].sort((a, b) => {
       if (a.checked === b.checked) return 0;
       return a.checked ? 1 : -1;
@@ -135,6 +141,16 @@ export default function ShoppingListScreen({
 
     setList(sorted);
     saveShoppingList(sorted);
+
+    if (targetItem?.recipeId) {
+      syncPrepStatusItems([
+        {
+          recipeId: targetItem.recipeId,
+          name: targetItem.name,
+          checked: nextChecked,
+        },
+      ]);
+    }
   };
 
   const removeItem = (id) => {
@@ -143,96 +159,146 @@ export default function ShoppingListScreen({
     saveShoppingList(newList);
   };
 
-  const clearChecked = () => {
+  const clearChecked = async () => {
+    const checkedWithRecipe = list
+      .filter((item) => item.checked && item.recipeId)
+      .map((item) => ({
+        recipeId: item.recipeId,
+        name: item.name,
+        checked: true,
+      }));
+
+    if (checkedWithRecipe.length > 0) {
+      await syncPrepStatusItems(checkedWithRecipe);
+    }
+
     const newList = list.filter((item) => !item.checked);
     setList(newList);
     saveShoppingList(newList);
   };
 
-  const handleBottomTabPress = (tabKey) => {
-    if (tabKey === 'home') onNavigateHome?.();
-    else if (tabKey === 'suggest') onNavigateSuggest?.();
-    else if (tabKey === 'menu') onNavigateMeal?.();
-    else if (tabKey === 'recipes') onNavigateRecipeSubmission?.();
-    else if (tabKey === 'favorites') onNavigateFavorites?.();
-    else if (tabKey === 'upgrade') onNavigateUpgrade?.();
-    else if (tabKey === 'shopping') {
-      if (typeof onNavigateShopping === 'function') {
-        onNavigateShopping();
-      } else {
-        loadShoppingList();
-      }
-    }
+  const checkedCount = useMemo(() => list.filter((item) => item.checked).length, [list]);
+
+  const renderItem = ({ item }) => {
+    const hasLinkedRecipe = Boolean(item?.recipeId && typeof onOpenRecipeDetail === 'function');
+    return (
+      <AppCard
+        padded={false}
+        style={[styles.itemCard, item.checked && styles.itemCardChecked]}
+      >
+        <Pressable onPress={() => toggleItem(item.id)} style={styles.checkboxArea} hitSlop={6}>
+          <MaterialCommunityIcons
+            name={item.checked ? 'checkbox-marked' : 'checkbox-blank-outline'}
+            size={24}
+            color={item.checked ? COLORS.success : COLORS.primary}
+          />
+        </Pressable>
+
+        <Pressable style={styles.itemContent} onPress={() => toggleItem(item.id)}>
+          <Text style={[styles.itemName, item.checked && styles.itemNameChecked]}>
+            {item.name}
+            {item.qty ? ` (${item.qty} ${item.unit || ''})` : ''}
+          </Text>
+
+          {item.recipeTitle ? (
+            hasLinkedRecipe ? (
+              <Pressable
+                style={styles.recipeLinkRow}
+                onPress={(e) => {
+                  e.stopPropagation();
+                  onOpenRecipeDetail(item.recipeId);
+                }}
+                hitSlop={4}
+              >
+                <Text style={styles.itemSourceLink} numberOfLines={1}>
+                  Món: {item.recipeTitle}
+                </Text>
+                <Feather name="chevron-right" size={12} color={COLORS.primaryDark} />
+              </Pressable>
+            ) : (
+              <Text style={styles.itemSource} numberOfLines={1}>
+                Món: {item.recipeTitle}
+              </Text>
+            )
+          ) : null}
+        </Pressable>
+
+        <Pressable onPress={() => removeItem(item.id)} style={styles.removeButton} hitSlop={6}>
+          <Feather name="trash-2" size={18} color={COLORS.danger} />
+        </Pressable>
+      </AppCard>
+    );
   };
 
-  const renderItem = ({ item }) => (
-    <View style={[styles.itemCard, item.checked && styles.itemCardChecked]}>
-      <Pressable onPress={() => toggleItem(item.id)} style={styles.checkboxArea}>
-        <MaterialCommunityIcons
-          name={item.checked ? 'checkbox-marked' : 'checkbox-blank-outline'}
-          size={24}
-          color={item.checked ? '#94a3b8' : '#f97316'}
-        />
-      </Pressable>
-      <View style={styles.itemContent}>
-        <Text style={[styles.itemName, item.checked && styles.itemNameChecked]}>
-          {item.name}{item.qty ? ` (${item.qty} ${item.unit || ''})` : ''}
-        </Text>
-        {item.recipeTitle && (
-          <Text style={styles.itemSource}>Món: {item.recipeTitle}</Text>
-        )}
-      </View>
-      <Pressable onPress={() => removeItem(item.id)} style={styles.removeButton}>
-        <Feather name="trash-2" size={18} color="#ef4444" />
-      </Pressable>
-    </View>
-  );
-
   return (
-    <SafeAreaView style={styles.screen} edges={['top', 'bottom']}>
-      <AppHeader
-        user={user}
-        onUpgradePress={onNavigateUpgrade}
-        onLoginPress={onLoginPress}
-        onSignupPress={onSignupPress}
-        isGuest={isGuest}
-        onAccountPress={() => setMenuOpen(true)}
-      />
-
-      <AppAccountMenu
-        visible={menuOpen}
-        onClose={() => setMenuOpen(false)}
-        user={user}
-        onAchievementPress={onAchievementPress}
-        onLogout={onRequestLogout}
-      />
-
+    <ScreenShell
+      role="user"
+      activeKey="shopping"
+      isGuest={isGuest}
+      user={user}
+      usageCount={usageCount}
+      onLoginPress={onLoginPress}
+      onSignupPress={onSignupPress}
+      onUpgradePress={onNavigateUpgrade}
+      onLogout={onRequestLogout}
+      onAchievementPress={onAchievementPress}
+      navHandlers={{
+        home: onNavigateHome,
+        suggest: onNavigateSuggest,
+        menu: onNavigateMeal,
+        recipes: onNavigateRecipeSubmission,
+        favorites: onNavigateFavorites,
+        upgrade: onNavigateUpgrade,
+        shopping: typeof onNavigateShopping === 'function' ? onNavigateShopping : loadShoppingList,
+      }}
+    >
       <View style={styles.container}>
-        <View style={styles.headerRow}>
-          <Text style={[styles.title, { fontWeight: '800' }]}>Giỏ hàng</Text>
-          <View style={styles.headerActions}>
-            <Pressable onPress={() => setModalVisible(true)} style={styles.addBtnHeader}>
-              <Feather name="plus-circle" size={20} color="#f97316" />
+        {canGoBack && typeof onGoBack === 'function' ? (
+          <View style={styles.backBarRow}>
+            <Pressable style={styles.backPillBtn} onPress={onGoBack}>
+              <Feather name="arrow-left" size={16} color={COLORS.primaryDark} />
+              <Text style={styles.backPillText}>{backLabel}</Text>
             </Pressable>
-            {list.some(i => i.checked) && (
-              <Pressable onPress={clearChecked} style={styles.clearBtn}>
-                <Text style={styles.clearBtnText}>Xóa đã chọn</Text>
-              </Pressable>
-            )}
+
+            {list.length > 0 ? (
+              <View style={styles.progressSummaryPill}>
+                <Text style={styles.progressSummaryText}>
+                  Đã mua {checkedCount}/{list.length}
+                </Text>
+              </View>
+            ) : null}
           </View>
-        </View>
+        ) : null}
+
+        <PageHeader
+          title="Giỏ đi chợ"
+          rightElement={
+            <View style={styles.headerActions}>
+              <Pressable onPress={() => setModalVisible(true)} style={styles.addBtnHeader}>
+                <Feather name="plus-circle" size={22} color={COLORS.primary} />
+              </Pressable>
+              {checkedCount > 0 ? (
+                <Pressable onPress={clearChecked} style={styles.clearBtn}>
+                  <Text style={styles.clearBtnText}>Xóa đã chọn</Text>
+                </Pressable>
+              ) : null}
+            </View>
+          }
+        />
 
         {loading ? (
-          <ActivityIndicator size="large" color="#f97316" style={{ marginTop: 40 }} />
+          <LoadingState message="Đang tải giỏ đi chợ..." />
         ) : list.length === 0 ? (
-          <View style={styles.emptyState}>
-            <MaterialCommunityIcons name="cart-outline" size={64} color="#cbd5e1" />
-            <Text style={styles.emptyText}>Chưa có nguyên liệu nào trong giỏ hàng.</Text>
-            <Text style={styles.emptySubText}>Thêm nguyên liệu từ các công thức món ăn hoặc bấm dấu + để tự thêm nhé!</Text>
-            <Pressable onPress={() => setModalVisible(true)} style={styles.emptyAddBtn}>
-              <Text style={styles.emptyAddBtnText}>Thêm thủ công ngay</Text>
-            </Pressable>
-          </View>
+          <EmptyState
+            icon="cart-outline"
+            iconFamily={MaterialCommunityIcons}
+            iconSize={64}
+            title="Chưa có nguyên liệu nào trong giỏ hàng."
+            subtitle="Thêm nguyên liệu từ các công thức món ăn hoặc bấm dấu + để tự thêm nhé!"
+            actionLabel="Thêm thủ công ngay"
+            onAction={() => setModalVisible(true)}
+            style={styles.emptyLift}
+          />
         ) : (
           <FlatList
             data={list}
@@ -243,98 +309,93 @@ export default function ShoppingListScreen({
         )}
       </View>
 
-      {/* Manual Add Modal */}
-      <Modal
-        animationType="fade"
-        transparent={true}
+      <AppModal
         visible={modalVisible}
-        onRequestClose={() => setModalVisible(false)}
+        onClose={() => setModalVisible(false)}
+        title="Thêm nguyên liệu"
       >
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Thêm nguyên liệu</Text>
-              <Pressable onPress={() => setModalVisible(false)}>
-                <Feather name="x" size={22} color="#64748b" />
-              </Pressable>
-            </View>
+        <AppInput
+          label="Tên nguyên liệu"
+          required
+          placeholder="Ví dụ: Thịt bò, Cà chua..."
+          value={newItemName}
+          onChangeText={setNewItemName}
+        />
 
-            <View style={styles.modalBody}>
-              <View style={styles.inputGroup}>
-                <Text style={styles.inputLabel}>Tên nguyên liệu *</Text>
-                <TextInput
-                  style={styles.textInput}
-                  placeholder="Ví dụ: Thịt bò, Cà chua..."
-                  value={newItemName}
-                  onChangeText={setNewItemName}
-                />
-              </View>
-
-              <View style={styles.rowInputs}>
-                <View style={[styles.inputGroup, { flex: 1 }]}>
-                  <Text style={styles.inputLabel}>Số lượng</Text>
-                  <TextInput
-                    style={styles.textInput}
-                    placeholder="Ví dụ: 500, 2..."
-                    value={newItemQty}
-                    onChangeText={setNewItemQty}
-                    keyboardType="numeric"
-                  />
-                </View>
-                <View style={[styles.inputGroup, { flex: 1 }]}>
-                  <Text style={styles.inputLabel}>Đơn vị</Text>
-                  <TextInput
-                    style={styles.textInput}
-                    placeholder="Ví dụ: g, quả, kg..."
-                    value={newItemUnit}
-                    onChangeText={setNewItemUnit}
-                  />
-                </View>
-              </View>
-
-              <Pressable onPress={addItemManually} style={styles.submitBtn}>
-                <Text style={styles.submitBtnText}>Thêm vào giỏ</Text>
-              </Pressable>
-            </View>
-          </View>
+        <View style={styles.rowInputs}>
+          <AppInput
+            label="Số lượng"
+            placeholder="Ví dụ: 500, 2..."
+            value={newItemQty}
+            onChangeText={setNewItemQty}
+            keyboardType="numeric"
+            containerStyle={styles.flexInput}
+          />
+          <AppInput
+            label="Đơn vị"
+            placeholder="Ví dụ: g, quả, kg..."
+            value={newItemUnit}
+            onChangeText={setNewItemUnit}
+            containerStyle={styles.flexInput}
+          />
         </View>
-      </Modal>
 
-      <AppBottomNav
-        activeKey="shopping"
-        onTabPress={handleBottomTabPress}
-        user={user}
-        usageCount={usageCount}
-      />
-    </SafeAreaView>
+        <AppButton
+          title="Thêm vào giỏ"
+          onPress={addItemManually}
+          fullWidth
+          style={styles.submitBtn}
+        />
+      </AppModal>
+    </ScreenShell>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: {
-    flex: 1,
-    backgroundColor: '#f8fafc',
-  },
   container: {
     flex: 1,
     paddingHorizontal: 16,
-    paddingTop: 16,
+    paddingTop: 12,
   },
-  headerRow: {
+  backBarRow: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 16,
+    justifyContent: 'space-between',
+    marginBottom: 10,
+    gap: 10,
+  },
+  backPillBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: COLORS.primarySoft,
+    borderWidth: 1,
+    borderColor: COLORS.primaryBorder,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+  },
+  backPillText: {
+    fontSize: 13,
+    fontFamily: THEME.fonts.bold,
+    fontWeight: '700',
+    color: COLORS.primaryDark,
+  },
+  progressSummaryPill: {
+    backgroundColor: COLORS.surfaceMuted,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+  },
+  progressSummaryText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: COLORS.textSecondary,
   },
   headerActions: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
-  },
-  title: {
-    fontFamily: FONT_BOLD,
-    fontSize: 24,
-    color: '#0f172a',
   },
   addBtnHeader: {
     padding: 4,
@@ -343,7 +404,7 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
   },
   clearBtnText: {
-    color: '#ef4444',
+    color: COLORS.danger,
     fontSize: 14,
     fontWeight: '600',
   },
@@ -354,21 +415,13 @@ const styles = StyleSheet.create({
   itemCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#fff',
-    borderRadius: 12,
-    padding: 12,
-    borderWidth: 1,
-    borderColor: '#e2e8f0',
-    shadowColor: '#000',
-    shadowOpacity: 0.05,
-    shadowOffset: { width: 0, height: 2 },
-    shadowRadius: 4,
-    elevation: 2,
+    borderRadius: 14,
+    padding: 13,
   },
   itemCardChecked: {
-    backgroundColor: '#f1f5f9',
-    borderColor: '#cbd5e1',
-    opacity: 0.7,
+    backgroundColor: COLORS.surfaceMuted,
+    borderColor: COLORS.borderStrong,
+    opacity: 0.78,
   },
   checkboxArea: {
     paddingRight: 12,
@@ -377,124 +430,46 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   itemName: {
-    fontFamily: FONT_BOLD,
-    fontSize: 16,
-    color: '#334155',
+    fontFamily: THEME.fonts.bold,
+    fontWeight: '700',
+    fontSize: 15.5,
+    color: COLORS.textBody,
   },
   itemNameChecked: {
     textDecorationLine: 'line-through',
-    color: '#94a3b8',
+    color: COLORS.textPlaceholder,
   },
   itemSource: {
     fontSize: 12,
-    color: '#64748b',
-    marginTop: 2,
+    color: COLORS.textMuted,
+    marginTop: 3,
+  },
+  recipeLinkRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    marginTop: 3,
+    alignSelf: 'flex-start',
+  },
+  itemSourceLink: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: COLORS.primaryDark,
   },
   removeButton: {
     padding: 8,
   },
-  emptyState: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: -60,
-  },
-  emptyText: {
-    fontFamily: FONT_BOLD,
-    fontSize: 18,
-    color: '#64748b',
-    marginTop: 16,
-    textAlign: 'center',
-  },
-  emptySubText: {
-    fontSize: 14,
-    color: '#94a3b8',
-    marginTop: 8,
-    textAlign: 'center',
-    paddingHorizontal: 32,
-  },
-  emptyAddBtn: {
-    marginTop: 20,
-    backgroundColor: '#fff7ed',
-    paddingHorizontal: 20,
-    paddingVertical: 10,
-    borderRadius: 99,
-    borderWidth: 1,
-    borderColor: '#ffedd5',
-  },
-  emptyAddBtnText: {
-    color: '#f97316',
-    fontWeight: '700',
-    fontSize: 14,
-  },
-  modalBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.5)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 20,
-  },
-  modalCard: {
-    width: '100%',
-    backgroundColor: '#fff',
-    borderRadius: 16,
-    overflow: 'hidden',
-    shadowColor: '#000',
-    shadowOpacity: 0.2,
-    shadowOffset: { width: 0, height: 10 },
-    shadowRadius: 15,
-    elevation: 10,
-  },
-  modalHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    padding: 16,
-    borderBottomWidth: 1,
-    borderBottomColor: '#f1f5f9',
-  },
-  modalTitle: {
-    fontSize: 18,
-    fontFamily: FONT_BOLD,
-    color: '#0f172a',
-  },
-  modalBody: {
-    padding: 16,
-    gap: 16,
-  },
-  inputGroup: {
-    gap: 6,
-  },
-  inputLabel: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: '#64748b',
-  },
-  textInput: {
-    height: 44,
-    borderWidth: 1,
-    borderColor: '#cbd5e1',
-    borderRadius: 8,
-    paddingHorizontal: 12,
-    fontSize: 15,
-    color: '#1e293b',
-    backgroundColor: '#f8fafc',
+  emptyLift: {
+    marginTop: -40,
   },
   rowInputs: {
     flexDirection: 'row',
     gap: 12,
   },
-  submitBtn: {
-    backgroundColor: '#f97316',
-    height: 48,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: 8,
+  flexInput: {
+    flex: 1,
   },
-  submitBtnText: {
-    color: '#fff',
-    fontSize: 16,
-    fontWeight: '700',
+  submitBtn: {
+    marginTop: 4,
   },
 });

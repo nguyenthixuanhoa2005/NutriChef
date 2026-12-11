@@ -23,7 +23,8 @@ const uploadRecipeImage = async (req, res) => {
         });
         res.json({ status: 'success', imageUrl: result.imageUrl, publicId: result.publicId });
     } catch (error) {
-        throw new AppError(`Lỗi upload ảnh: ${error.message}`, 500);
+        console.error('❌ Lỗi upload ảnh recipe:', error.message);
+        throw new AppError('Không thể tải ảnh lên lúc này. Vui lòng thử lại sau.', 500);
     } finally {
         try {
             if (req.file?.path) fs.unlinkSync(req.file.path);
@@ -50,7 +51,7 @@ const uploadIngredientImage = async (req, res) => {
         res.json({ status: 'success', imageUrl: result.imageUrl, publicId: result.publicId });
     } catch (error) {
         console.error('❌ Lỗi upload ảnh:', error.message);
-        throw new AppError(`Lỗi upload ảnh: ${error.message}`, 500);
+        throw new AppError('Không thể tải ảnh lên lúc này. Vui lòng thử lại sau.', 500);
     } finally {
         try {
             if (req.file?.path) fs.unlinkSync(req.file.path);

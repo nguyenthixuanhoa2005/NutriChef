@@ -13,8 +13,12 @@ import {
   View,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { Audio } from 'expo-av';
+import {
+  RecordingPresets,
+  requestRecordingPermissionsAsync,
+  setAudioModeAsync,
+  useAudioRecorder,
+} from 'expo-audio';
 import * as ImagePicker from 'expo-image-picker';
 import {
   Feather,
@@ -22,45 +26,34 @@ import {
   AntDesign,
   MaterialCommunityIcons,
 } from '@expo/vector-icons';
-import { AppBottomNav, AppHeader, AppAccountMenu } from '../components/AppChrome';
-import { API_BASE_URL, authRequest, request } from '../services/client';
+import { API_BASE_URL, authRequest, request, uploadFormData } from '../services/client';
+import { COLORS, FONT_BOLD, IngredientPrepList, ScreenShell, THEME } from '../root';
+import { getFriendlyErrorMessage } from '../utils/errorMessages';
 
 // Helpers for storage keys
 const getShoppingListKey = (userId) => `nutrichef_shopping_list_${userId || 'guest'}`;
 const getPrepListKey = (userId) => `nutrichef_prep_status_${userId || 'guest'}`;
 
-const FONT_REGULAR = Platform.select({
-  ios: 'AvenirNext-Regular',
-  android: 'sans-serif',
-  default: 'system-ui',
-});
-
-const FONT_BOLD = Platform.select({
-  ios: 'AvenirNext-DemiBold',
-  android: 'sans-serif-condensed',
-  default: 'system-ui',
-});
-
 const INPUT_METHODS = [
   {
     key: 'list',
     label: 'Chọn từ danh sách',
-    icon: { family: Ionicons, name: 'nutrition-outline', color: '#ff5a00' },
+    icon: { family: Ionicons, name: 'nutrition-outline', color: COLORS.brandAccent },
   },
   {
     key: 'text',
     label: 'Nhập text',
-    icon: { family: Ionicons, name: 'paper-plane-outline', color: '#2f6df6' },
+    icon: { family: Ionicons, name: 'paper-plane-outline', color: COLORS.blue },
   },
   {
     key: 'voice',
     label: 'Giọng nói',
-    icon: { family: Feather, name: 'mic', color: '#ff2d2d' },
+    icon: { family: Feather, name: 'mic', color: COLORS.dangerBright },
   },
   {
     key: 'image',
     label: 'Chụp ảnh',
-    icon: { family: Feather, name: 'camera', color: '#18a957' },
+    icon: { family: Feather, name: 'camera', color: COLORS.emerald },
   },
 ];
 
@@ -161,7 +154,7 @@ const parseIngredientList = (ingredientsJson) => {
 };
 
 const resolveRecipeImage = (imageUrl) => {
-  const fallback = 'https://images.unsplash.com/photo-1512621776951-a57141f2eefd?auto=format&fit=crop&w=1200&q=80';
+  const fallback = 'https://res.cloudinary.com/dv1cw8gbs/image/upload/v1796950730/app-goi-y/recipes/seed_veggieBowl.jpg';
   if (!imageUrl) {
     return fallback;
   }
@@ -208,6 +201,10 @@ export default function IngredientSuggestionScreen({
   onAchievementPress,
   onRequestLogout,
 }) {
+  const audioRecorder = useAudioRecorder({
+    ...RecordingPresets.HIGH_QUALITY,
+    numberOfChannels: 1,
+  });
   const [recording, setRecording] = useState();
   const [isRecording, setIsRecording] = useState(false);
   const [voiceUri, setVoiceUri] = useState(null);
@@ -225,7 +222,6 @@ export default function IngredientSuggestionScreen({
   const [catalogLoading, setCatalogLoading] = useState(true);
   const [ingredientCatalog, setIngredientCatalog] = useState([]);
   const [detectFeedback, setDetectFeedback] = useState('');
-  const [menuOpen, setMenuOpen] = useState(false);
   const [selectedRecipeFavorite, setSelectedRecipeFavorite] = useState(false);
   const [favoritePending, setFavoritePending] = useState(false);
   const [suggestionIndex, setSuggestionIndex] = useState(() => cachedSuggestionState?.suggestionIndex || 0);
@@ -413,8 +409,8 @@ export default function IngredientSuggestionScreen({
   };
 
   const buildFilePayload = async (source, type) => {
-    const fallbackName = type === 'voice' ? 'recording.wav' : 'photo.jpg';
-    const fallbackType = type === 'voice' ? 'audio/wav' : 'image/jpeg';
+    const fallbackName = type === 'voice' ? 'recording.m4a' : 'photo.jpg';
+    const fallbackType = type === 'voice' ? 'audio/mp4' : 'image/jpeg';
 
     if (Platform.OS === 'web') {
       if (source?.file) {
@@ -444,7 +440,7 @@ export default function IngredientSuggestionScreen({
     }
 
     return {
-      uri: Platform.OS === 'android' ? source.uri : source.uri.replace('file://', ''),
+      uri: source.uri,
       name: source.name || fallbackName,
       type: source.type || fallbackType,
     };
@@ -461,7 +457,7 @@ export default function IngredientSuggestionScreen({
     setSelectedRecipe(null);
     setDetectFeedback('');
 
-    const apiUrl = `${API_BASE_URL}/api/ai/detect-ingredients?type=${type}`;
+    const apiPath = `/api/ai/detect-ingredients?type=${type}`;
 
     try {
       const formData = new FormData();
@@ -476,15 +472,7 @@ export default function IngredientSuggestionScreen({
         formData.append('file', filePayload);
       }
 
-      const response = await fetch(apiUrl, {
-        method: 'POST',
-        body: formData,
-        headers: {
-          Accept: 'application/json',
-        },
-      });
-
-      const data = await response.json();
+      const { ok, data } = await uploadFormData(apiPath, formData);
 
       // Lấy tên từ AI trả về trực tiếp (Cấu trúc mới của AI Service)
       const namesFromAi = Array.isArray(data?.detected_ingredients)
@@ -493,21 +481,41 @@ export default function IngredientSuggestionScreen({
       
       const names = namesFromAi;
 
-      if (response.ok && names.length > 0) {
+      if (ok && names.length > 0) {
         updateDetectedIngredients(names);
         return;
       }
 
-      if (response.ok) {
+      if (ok) {
         setIngredients([]);
-        setDetectFeedback('AI không nhận diện được nguyên liệu nào trong ảnh. Hãy thử chụp rõ hơn hoặc dùng món AI biết (Táo, Cam, Cà rốt...).');
+        if (type === 'voice') {
+          const spoken = String(data?.raw_text || '').trim();
+          setDetectFeedback(
+            spoken
+              ? `AI nghe được "${spoken}" nhưng chưa khớp nguyên liệu nào trong hệ thống.`
+              : 'AI không nhận diện được nguyên liệu nào từ giọng nói. Hãy thử nói rõ hơn.'
+          );
+        } else {
+          setDetectFeedback('AI không nhận diện được nguyên liệu nào trong ảnh. Hãy thử chụp rõ hơn hoặc dùng món AI biết (Táo, Cam, Cà rốt...).');
+        }
         return;
       }
 
-      Alert.alert('Lỗi Server', data?.error || data?.message || 'Có lỗi xảy ra.');
+      Alert.alert(
+        'Không thể nhận diện',
+        getFriendlyErrorMessage(
+          { message: data?.error || data?.message || '' },
+          'Không thể phân tích lúc này. Vui lòng thử lại.'
+        )
+      );
     } catch (error) {
       console.log('Upload error:', error);
-      setDetectFeedback('Không kết nối được AI Service. Hãy kiểm tra Backend.');
+      setDetectFeedback(
+        getFriendlyErrorMessage(
+          error,
+          'Không thể kết nối lúc này. Vui lòng kiểm tra mạng và thử lại.'
+        )
+      );
     } finally {
       setLoading(false);
     }
@@ -515,40 +523,20 @@ export default function IngredientSuggestionScreen({
 
   async function startRecording() {
     try {
-      const permission = await Audio.requestPermissionsAsync();
-      if (permission.status !== 'granted') {
+      const permission = await requestRecordingPermissionsAsync();
+      if (!permission.granted && permission.status !== 'granted') {
         Alert.alert('Thiếu quyền', 'Vui lòng cấp quyền ghi âm.');
         return;
       }
 
-      await Audio.setAudioModeAsync({
-        allowsRecordingIOS: true,
-        playsInSilentModeIOS: true,
+      await setAudioModeAsync({
+        allowsRecording: true,
+        playsInSilentMode: true,
       });
 
-      const recordingOptions = {
-        android: {
-          extension: '.m4a',
-          outputFormat: Audio.AndroidOutputFormat.MPEG_4,
-          audioEncoder: Audio.AndroidAudioEncoder.AAC,
-          sampleRate: 44100,
-          numberOfChannels: 1,
-          bitRate: 128000,
-        },
-        ios: {
-          extension: '.wav',
-          audioQuality: Audio.IOSAudioQuality.HIGH,
-          sampleRate: 44100,
-          numberOfChannels: 1,
-          bitRate: 128000,
-          linearPCMBitDepth: 16,
-          linearPCMIsBigEndian: false,
-          linearPCMIsFloat: false,
-        },
-      };
-
-      const { recording: newRecording } = await Audio.Recording.createAsync(recordingOptions);
-      setRecording(newRecording);
+      await audioRecorder.prepareToRecordAsync();
+      audioRecorder.record();
+      setRecording(audioRecorder);
       setVoiceUri(null);
       setVoiceSource(null);
       setIsRecording(true);
@@ -565,14 +553,24 @@ export default function IngredientSuggestionScreen({
 
     setIsRecording(false);
     try {
-      await recording.stopAndUnloadAsync();
-      const uri = recording.getURI();
+      await recording.stop();
+      const uri = recording.uri || recording.getStatus?.()?.url;
       setRecording(undefined);
       const normalizedUri = uri || null;
       setVoiceUri(normalizedUri);
       
-      const extension = Platform.OS === 'android' ? 'm4a' : 'wav';
-      const type = Platform.OS === 'android' ? 'audio/m4a' : 'audio/wav';
+      const rawExt = normalizedUri ? String(normalizedUri).split('?')[0].split('.').pop().toLowerCase() : '';
+      const extension = rawExt && /^[a-z0-9]{2,5}$/.test(rawExt) ? rawExt : 'm4a';
+      const mimeMap = {
+        wav: 'audio/wav',
+        m4a: 'audio/mp4',
+        mp4: 'audio/mp4',
+        aac: 'audio/aac',
+        caf: 'audio/x-caf',
+        mp3: 'audio/mpeg',
+        webm: 'audio/webm',
+      };
+      const type = mimeMap[extension] || 'audio/mp4';
 
       const nextVoiceSource = normalizedUri
         ? {
@@ -618,7 +616,7 @@ export default function IngredientSuggestionScreen({
     }
 
     const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      mediaTypes: ['images'],
       allowsEditing: true,
       aspect: [4, 3],
       quality: 0.7,
@@ -808,7 +806,7 @@ export default function IngredientSuggestionScreen({
       // Tăng số lượt dùng sau khi gợi ý thành công
       await onSuggestSuccess?.();
     } catch (error) {
-      Alert.alert('Lỗi gợi ý', error.message || 'Không lấy được danh sách món ăn.');
+      Alert.alert('Thông báo', getFriendlyErrorMessage(error, 'Không thể lấy danh sách món ăn lúc này.'));
     } finally {
       setLoading(false);
     }
@@ -822,58 +820,21 @@ export default function IngredientSuggestionScreen({
     setSuggestionIndex((prev) => (prev + 1) % suggestions.length);
   };
 
-  const handleBottomTabPress = (tabKey) => {
-    if (tabKey === 'home') {
-      onNavigateHome?.();
-      return;
-    }
-
-    if (tabKey === 'menu') {
-      onNavigateMeal?.();
-      return;
-    }
-
-    if (tabKey === 'recipes') {
-      onNavigateRecipeSubmission?.();
-      return;
-    }
-
-    if (tabKey === 'favorites') {
-      onNavigateFavorites?.();
-      return;
-    }
-
-    if (tabKey === 'upgrade') {
-      onNavigateUpgrade?.();
-      return;
-    }
-
-    if (tabKey === 'shopping') {
-      onNavigateShopping?.();
-      return;
-    }
-
-    if (tabKey !== 'suggest') {
-      Alert.alert('Thông báo', `Tab ${tabKey} chưa được nối màn.`);
-    }
-  };
-
   const addToShoppingList = async (ingredientName, recipeTitle, qty, unit) => {
     try {
       const storageKey = getShoppingListKey(user?.userId);
       const saved = await AsyncStorage.getItem(storageKey);
-      let list = saved ? JSON.parse(saved) : [];
-      
-      const newItem = {
+      const list = saved ? JSON.parse(saved) : [];
+
+      list.push({
         id: Date.now().toString() + Math.random().toString(36).substr(2, 5),
         name: ingredientName,
-        recipeTitle: recipeTitle,
-        qty: qty,
-        unit: unit,
+        recipeTitle,
+        qty,
+        unit,
         checked: false,
-      };
+      });
 
-      list.push(newItem);
       await AsyncStorage.setItem(storageKey, JSON.stringify(list));
       Alert.alert('Thành công', `Đã thêm "${ingredientName}" vào giỏ hàng.`);
     } catch (e) {
@@ -884,104 +845,29 @@ export default function IngredientSuggestionScreen({
   const toggleLocalIngredient = (recipeId, ingName) => {
     setLocalIngredientStatus((prev) => {
       const recipeStatus = prev[recipeId] || {};
-      const isChecked = recipeStatus[ingName] || false;
-      
-      const newStatus = {
+      const nextStatus = {
         ...prev,
         [recipeId]: {
           ...recipeStatus,
-          [ingName]: !isChecked,
+          [ingName]: !(recipeStatus[ingName] || false),
         },
       };
-      savePrepStatus(newStatus);
-      return newStatus;
+      savePrepStatus(nextStatus);
+      return nextStatus;
     });
   };
 
-  const renderRecipeIngredients = (recipe) => {
-    const rawIngredients = typeof recipe.ingredients_json === 'string'
-      ? JSON.parse(recipe.ingredients_json)
-      : (recipe.ingredients_json || []);
-    
-    const statusMap = localIngredientStatus[recipe.recipe_id] || {};
-    
-    // Sort: checked items at bottom
-    const sorted = [...rawIngredients].sort((a, b) => {
-      const aChecked = statusMap[a.name] || shoppingList.some(c => c.name.toLowerCase() === a.name.toLowerCase() && c.checked);
-      const bChecked = statusMap[b.name] || shoppingList.some(c => c.name.toLowerCase() === b.name.toLowerCase() && c.checked);
-      if (aChecked === bChecked) return 0;
-      return aChecked ? 1 : -1;
-    });
-
-    const allReady = rawIngredients.length > 0 && rawIngredients.every(ing => {
-      const isBought = shoppingList.some(cartItem => 
-        cartItem.name.toLowerCase() === ing.name.toLowerCase() && 
-        cartItem.checked
-      );
-      return statusMap[ing.name] || isBought;
-    });
-
-    return (
-      <View style={styles.expandedIngredients}>
-        <View style={styles.expandedHeaderRow}>
-          <Text style={styles.expandedTitle}>Nguyên liệu cần thiết:</Text>
-          {allReady && (
-            <Pressable 
-              onPress={() => onOpenRecipeDetail?.(recipe.recipe_id, { autoStartCooking: true })} 
-              style={styles.miniCookNowBtn}
-            >
-              <MaterialCommunityIcons name="fire" size={14} color="#fff" />
-              <Text style={styles.miniCookNowBtnText}>Nấu ngay</Text>
-            </Pressable>
-          )}
-        </View>
-        {sorted.map((ing, idx) => {
-          const isBought = shoppingList.some(cartItem => 
-            cartItem.name.toLowerCase() === ing.name.toLowerCase() && 
-            cartItem.checked
-          );
-          const isChecked = statusMap[ing.name] || isBought;
-          
-          return (
-            <Pressable 
-              key={`${ing.name}-${idx}`} 
-              style={styles.ingredientRow}
-              onPress={() => toggleLocalIngredient(recipe.recipe_id, ing.name)}
-            >
-              <View style={styles.ingCheckbox}>
-                <MaterialCommunityIcons 
-                  name={isChecked ? 'checkbox-marked' : 'checkbox-blank-outline'} 
-                  size={20} 
-                  color={isChecked ? '#94a3b8' : '#f97316'} 
-                />
-              </View>
-              
-              <Text style={[styles.ingName, isChecked && styles.ingNameChecked]}>
-                {ing.name}{ing.qty ? ` (${ing.qty} ${ing.unit || ''})` : ''}
-              </Text>
-
-              {!isChecked && (
-                <Pressable 
-                  onPress={(e) => {
-                    e.stopPropagation();
-                    addToShoppingList(ing.name, recipe.title, ing.qty, ing.unit);
-                  }}
-                  style={styles.ingAddBtn}
-                  hitSlop={8}
-                >
-                  <Feather name="plus-circle" size={20} color="#f97316" />
-                </Pressable>
-              )}
-            </Pressable>
-          );
-        })}
-      </View>
-    );
-  };
-
-  const handleAccountPress = () => {
-    setMenuOpen((current) => !current);
-  };
+  const renderRecipeIngredients = (recipe) => (
+    <IngredientPrepList
+      recipe={recipe}
+      statusMap={localIngredientStatus[recipe.recipe_id] || {}}
+      shoppingList={shoppingList}
+      onToggleIngredient={toggleLocalIngredient}
+      onAddToShopping={addToShoppingList}
+      onCookNow={(recipeId) => onOpenRecipeDetail?.(recipeId, { autoStartCooking: true })}
+      style={styles.expandedIngredients}
+    />
+  );
 
   const renderStepOneContent = () => (
     <View style={styles.card}>
@@ -1002,7 +888,7 @@ export default function IngredientSuggestionScreen({
           <Text style={styles.fieldLabel}>Chọn nguyên liệu có sẵn:</Text>
           {catalogLoading ? (
             <View style={styles.loadingState}>
-              <ActivityIndicator size="small" color="#ff5a00" />
+              <ActivityIndicator size="small" color={COLORS.brandAccent} />
               <Text style={styles.loadingText}>Đang tải nguyên liệu từ hệ thống...</Text>
             </View>
           ) : (
@@ -1038,7 +924,7 @@ export default function IngredientSuggestionScreen({
             value={textInputValue}
             onChangeText={setTextInputValue}
             placeholder="Ví dụ: trứng, hành, cà chua"
-            placeholderTextColor="#9aa4b2"
+            placeholderTextColor={COLORS.textPlaceholder}
             multiline
             textAlignVertical="top"
             style={styles.textArea}
@@ -1053,7 +939,7 @@ export default function IngredientSuggestionScreen({
             onPress={isRecording ? stopRecording : startRecording}
             style={[styles.primaryButton, isRecording && styles.recordingButton]}
           >
-            <Feather name={isRecording ? 'square' : 'mic'} size={18} color="#fff" />
+            <Feather name={isRecording ? 'square' : 'mic'} size={18} color={COLORS.white} />
             <Text style={styles.primaryButtonText}>
               {isRecording ? 'Dừng và gửi' : 'Bắt đầu ghi âm'}
             </Text>
@@ -1069,13 +955,13 @@ export default function IngredientSuggestionScreen({
           <View style={styles.imageQuickActions}>
             <Pressable onPress={takePhotoWithCamera} style={styles.imageQuickActionCard}>
               <View style={styles.imageQuickActionIcon}>
-                <Feather name="camera" size={22} color="#ffffff" />
+                <Feather name="camera" size={22} color={COLORS.white} />
               </View>
               <Text style={styles.imageQuickActionTitle}>Chụp ảnh</Text>
             </Pressable>
             <Pressable onPress={pickImageFromGallery} style={styles.imageQuickActionCard}>
               <View style={[styles.imageQuickActionIcon, styles.imageQuickActionIconAlt]}>
-                <Feather name="image" size={22} color="#ffffff" />
+                <Feather name="image" size={22} color={COLORS.white} />
               </View>
               <Text style={styles.imageQuickActionTitle}>Thư viện</Text>
             </Pressable>
@@ -1087,7 +973,7 @@ export default function IngredientSuggestionScreen({
 
       {loading ? (
         <View style={styles.loadingState}>
-          <ActivityIndicator size="small" color="#ff5a00" />
+          <ActivityIndicator size="small" color={COLORS.brandAccent} />
           <Text style={styles.loadingText}>Đang xử lý...</Text>
         </View>
       ) : null}
@@ -1111,24 +997,24 @@ export default function IngredientSuggestionScreen({
         {ingredients.map((item, index) => (
           <View key={`ingredient-row-${index}`} style={styles.editorRow}>
             <View style={styles.editorIconBox}>
-              <Ionicons name="nutrition-outline" size={18} color="#ff5a00" />
+              <Ionicons name="nutrition-outline" size={18} color={COLORS.brandAccent} />
             </View>
             <TextInput
               value={item}
               onChangeText={(value) => updateIngredientAt(index, value)}
               placeholder="Tên nguyên liệu"
-              placeholderTextColor="#98a2b3"
+              placeholderTextColor={COLORS.textPlaceholder}
               style={styles.editorInput}
             />
             <Pressable onPress={() => removeIngredientAt(index)} style={styles.deleteButton}>
-              <AntDesign name="delete" size={18} color="#ff3b30" />
+              <AntDesign name="delete" size={18} color={COLORS.dangerBright} />
             </Pressable>
           </View>
         ))}
       </View>
 
       <Pressable onPress={addIngredient} style={styles.addMoreButton}>
-        <AntDesign name="plus" size={18} color="#ff5a00" />
+        <AntDesign name="plus" size={18} color={COLORS.brandAccent} />
         <Text style={styles.addMoreText}>Thêm nguyên liệu khác</Text>
       </Pressable>
 
@@ -1137,7 +1023,7 @@ export default function IngredientSuggestionScreen({
           <Text style={styles.outlineButtonText}>Quay lại</Text>
         </Pressable>
         <Pressable onPress={handleFindDishes} style={[styles.primaryButton, styles.flexButton, isLimitReached && styles.limitButton]}>
-          {isLimitReached && <MaterialCommunityIcons name="crown" size={18} color="#fff" />}
+          {isLimitReached && <MaterialCommunityIcons name="crown" size={18} color={COLORS.white} />}
           <Text style={styles.primaryButtonText}>Tìm món ăn</Text>
         </Pressable>
       </View>
@@ -1148,7 +1034,7 @@ export default function IngredientSuggestionScreen({
     if (!currentRecipe) {
       return (
         <View style={styles.emptySuggestionLarge}>
-          <Ionicons name="search-outline" size={48} color="#94a3b8" />
+          <Ionicons name="search-outline" size={48} color={COLORS.textPlaceholder} />
           <Text style={styles.emptySuggestionTextLarge}>
             Đang không có món ăn được làm từ nguyên liệu này.
           </Text>
@@ -1173,14 +1059,14 @@ export default function IngredientSuggestionScreen({
               disabled={favoritePending}
               hitSlop={8}
             >
-              <Feather name="heart" size={18} color={selectedRecipeFavorite ? '#ef4444' : '#344054'} />
+              <Feather name="heart" size={18} color={selectedRecipeFavorite ? COLORS.danger : COLORS.textBody} />
             </Pressable>
             <Pressable
               onPress={() => Alert.alert('Chia sẻ', `Copy link chia sẻ cho "${currentRecipe.title}" (demo UI).`)}
               style={styles.recipeImageActionButton}
               hitSlop={8}
             >
-              <Feather name="share-2" size={18} color="#344054" />
+              <Feather name="share-2" size={18} color={COLORS.textBody} />
             </Pressable>
           </View>
         </Pressable>
@@ -1196,7 +1082,7 @@ export default function IngredientSuggestionScreen({
             onPress={() => onOpenRecipeDetail?.(currentRecipe.recipe_id)}
             style={styles.viewDetailFullBtn}
           >
-            <Feather name="eye" size={20} color="#60a5fa" />
+            <Feather name="eye" size={20} color={COLORS.info} />
           </Pressable>
         </View>
 
@@ -1215,7 +1101,7 @@ export default function IngredientSuggestionScreen({
                 <MaterialCommunityIcons 
                   name={expandedRecipeId === currentRecipe.recipe_id ? 'chevron-up' : 'format-list-checks'} 
                   size={24} 
-                  color={expandedRecipeId === currentRecipe.recipe_id ? '#fff' : '#f97316'} 
+                  color={expandedRecipeId === currentRecipe.recipe_id ? COLORS.white : COLORS.primary} 
                 />
               </Pressable>
             </View>
@@ -1276,136 +1162,171 @@ export default function IngredientSuggestionScreen({
   );
 
   return (
-    <SafeAreaView style={styles.screen} edges={['top', 'bottom']}>
-      <AppHeader
-        user={user}
-        onUpgradePress={onNavigateUpgrade}
-        onLoginPress={onLoginPress}
-        onSignupPress={onSignupPress}
-        isGuest={isGuest}
-        onAccountPress={handleAccountPress}
-      />
-
-      <AppAccountMenu
-        visible={menuOpen}
-        onClose={() => setMenuOpen(false)}
-        user={user}
-        onAchievementPress={onAchievementPress}
-        onLogout={onRequestLogout}
-      />
-
+    <ScreenShell
+      role="user"
+      activeKey="suggest"
+      isGuest={isGuest}
+      user={user}
+      usageCount={usageCount}
+      showBottomNav={!isGuest}
+      onLoginPress={onLoginPress}
+      onSignupPress={onSignupPress}
+      onUpgradePress={onNavigateUpgrade}
+      onLogout={onRequestLogout}
+      onAchievementPress={onAchievementPress}
+      navHandlers={{
+        home: onNavigateHome,
+        menu: onNavigateMeal,
+        recipes: onNavigateRecipeSubmission,
+        favorites: onNavigateFavorites,
+        upgrade: onNavigateUpgrade,
+        shopping: onNavigateShopping,
+      }}
+    >
       <ScrollView contentContainerStyle={styles.container}>
+        <View style={styles.stepperCard}>
+          {[
+            { num: 1, label: 'Nhập liệu' },
+            { num: 2, label: 'Kiểm tra' },
+            { num: 3, label: 'Gợi ý món' },
+          ].map((item, idx) => {
+            const active = step === item.num;
+            const completed = step > item.num;
+            const canTap = item.num < step;
+            return (
+              <React.Fragment key={item.num}>
+                <Pressable
+                  disabled={!canTap}
+                  onPress={() => canTap && setStep(item.num)}
+                  style={styles.stepperItem}
+                >
+                  <View
+                    style={[
+                      styles.stepperDot,
+                      active && styles.stepperDotActive,
+                      completed && styles.stepperDotDone,
+                    ]}
+                  >
+                    {completed ? (
+                      <Feather name="check" size={13} color={COLORS.white} />
+                    ) : (
+                      <Text style={[styles.stepperNum, (active || completed) && styles.stepperNumActive]}>
+                        {item.num}
+                      </Text>
+                    )}
+                  </View>
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.stepperLabel, active && styles.stepperLabelActive]}
+                  >
+                    {item.label}
+                  </Text>
+                </Pressable>
+                {idx < 2 && <View style={[styles.stepperLine, step > item.num && styles.stepperLineDone]} />}
+              </React.Fragment>
+            );
+          })}
+        </View>
         {step === 1 ? renderStepOneContent() : null}
         {step === 2 ? renderStepTwoContent() : null}
         {step === 3 ? renderStepThreeContent() : null}
       </ScrollView>
-
-      {!isGuest ? (
-        <AppBottomNav
-          activeKey="suggest"
-          onTabPress={handleBottomTabPress}
-          user={user}
-          usageCount={usageCount}
-        />
-      ) : null}
-    </SafeAreaView>
+    </ScreenShell>
   );
 }
 
 const styles = StyleSheet.create({
   screen: {
     flex: 1,
-    backgroundColor: '#f3f4f6',
+    backgroundColor: THEME.colors.background,
   },
-  menuBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(17, 24, 39, 0.25)',
-    justifyContent: 'flex-start',
-  },
-  menuPopup: {
-    marginTop: 80,
-    marginRight: 14,
-    alignSelf: 'flex-end',
-    width: 260,
-    borderRadius: 14,
-    backgroundColor: '#ffffff',
-    borderWidth: 1,
-    borderColor: '#e5e7eb',
-    shadowColor: '#111827',
-    shadowOpacity: 0.15,
-    shadowOffset: { width: 0, height: 10 },
-    shadowRadius: 18,
-    elevation: 10,
-    overflow: 'hidden',
-  },
-  menuHeader: {
-    backgroundColor: '#fff7ed',
-    borderBottomWidth: 1,
-    borderBottomColor: '#fed7aa',
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-  },
-  menuName: {
-    fontSize: 16,
-    fontWeight: '700',
-    color: '#111827',
-  },
-  menuEmail: {
-    marginTop: 2,
-    fontSize: 13,
-    color: '#6b7280',
-  },
-  menuRow: {
+  stepperCard: {
+    width: '100%',
+    maxWidth: 860,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    backgroundColor: THEME.colors.surface,
+    borderRadius: 14,
     paddingHorizontal: 14,
-    paddingVertical: 12,
+    paddingVertical: 10,
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: THEME.colors.border,
   },
-  menuIconWrap: {
-    width: 30,
-    height: 30,
-    borderRadius: 8,
-    backgroundColor: '#f3f4f6',
+  stepperItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  stepperDot: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: THEME.colors.surfaceMuted,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  menuText: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: '#374151',
+  stepperDotActive: {
+    backgroundColor: THEME.colors.primary,
   },
-  menuTextDanger: {
-    fontSize: 14,
+  stepperDotDone: {
+    backgroundColor: THEME.colors.success,
+  },
+  stepperNum: {
+    fontSize: 12,
+    fontFamily: THEME.fonts.bold,
     fontWeight: '700',
-    color: '#ef4444',
+    color: THEME.colors.textMuted,
+  },
+  stepperNumActive: {
+    color: COLORS.white,
+  },
+  stepperLabel: {
+    fontSize: 12.5,
+    fontFamily: THEME.fonts.medium,
+    fontWeight: '600',
+    color: THEME.colors.textMuted,
+  },
+  stepperLabelActive: {
+    color: THEME.colors.primary,
+    fontFamily: THEME.fonts.bold,
+    fontWeight: '700',
+  },
+  stepperLine: {
+    flex: 1,
+    height: 2,
+    backgroundColor: THEME.colors.border,
+    marginHorizontal: 8,
+  },
+  stepperLineDone: {
+    backgroundColor: THEME.colors.success,
   },
   container: {
     flexGrow: 1,
     paddingHorizontal: 14,
     paddingTop: 12,
     paddingBottom: 28,
-    backgroundColor: '#f3f4f6',
+    backgroundColor: THEME.colors.background,
     alignItems: 'center',
   },
   card: {
     width: '100%',
     maxWidth: 860,
-    backgroundColor: '#ffffff',
+    backgroundColor: COLORS.surface,
     borderRadius: 16,
     padding: 16,
     borderWidth: 1,
-    borderColor: '#e5e7eb',
+    borderColor: COLORS.divider,
   },
   cardTitle: {
     fontSize: 22,
     fontWeight: '700',
-    color: '#101828',
+    color: COLORS.text,
     marginBottom: 14,
   },
   fieldLabel: {
     fontSize: 15,
-    color: '#344054',
+    color: COLORS.textBody,
     marginBottom: 12,
     marginTop: 6,
   },
@@ -1421,19 +1342,19 @@ const styles = StyleSheet.create({
     height: 82,
     borderRadius: 14,
     borderWidth: 1.5,
-    borderColor: '#d0d5dd',
+    borderColor: COLORS.borderStrong,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#ffffff',
+    backgroundColor: COLORS.surface,
     gap: 8,
   },
   methodCardActive: {
-    borderColor: '#ff5a00',
-    backgroundColor: '#fff6f0',
+    borderColor: COLORS.brandAccent,
+    backgroundColor: COLORS.primarySoft,
   },
   methodCardText: {
     fontSize: 14,
-    color: '#101828',
+    color: COLORS.text,
     textAlign: 'center',
     fontWeight: '500',
   },
@@ -1446,7 +1367,7 @@ const styles = StyleSheet.create({
   tagsScrollWrapper: {
     width: '100%',
     maxHeight: 250,
-    backgroundColor: '#f3f4f6',
+    backgroundColor: COLORS.surfaceSubtle,
     borderRadius: 14,
     overflow: 'hidden',
   },
@@ -1457,42 +1378,42 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 8,
     borderWidth: 1,
-    borderColor: '#c7ced6',
+    borderColor: COLORS.borderStrong,
     borderRadius: 999,
-    backgroundColor: '#fff',
+    backgroundColor: COLORS.surface,
   },
   tagActive: {
-    borderColor: '#ff5a00',
-    backgroundColor: '#fff0e8',
+    borderColor: COLORS.brandAccent,
+    backgroundColor: COLORS.primarySoft,
   },
   tagText: {
-    color: '#344054',
+    color: COLORS.textBody,
     fontSize: 14,
   },
   tagTextActive: {
-    color: '#ff5a00',
+    color: COLORS.brandAccent,
     fontWeight: '600',
   },
   textArea: {
     minHeight: 120,
     borderRadius: 14,
     borderWidth: 1,
-    borderColor: '#d0d5dd',
+    borderColor: COLORS.borderStrong,
     paddingHorizontal: 14,
     paddingVertical: 12,
     fontSize: 15,
-    color: '#101828',
-    backgroundColor: '#f9fafb',
+    color: COLORS.text,
+    backgroundColor: COLORS.surfaceAlt,
   },
   actionPanel: {
     borderRadius: 14,
     padding: 14,
-    backgroundColor: '#f9fafb',
+    backgroundColor: COLORS.surfaceAlt,
     borderWidth: 1,
-    borderColor: '#eaecf0',
+    borderColor: COLORS.border,
   },
   panelDescription: {
-    color: '#475467',
+    color: COLORS.textSecondary,
     fontSize: 14,
     lineHeight: 20,
     marginBottom: 10,
@@ -1507,8 +1428,8 @@ const styles = StyleSheet.create({
     minHeight: 112,
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: '#e4e7ec',
-    backgroundColor: '#ffffff',
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.surface,
     alignItems: 'center',
     justifyContent: 'center',
     gap: 10,
@@ -1521,32 +1442,32 @@ const styles = StyleSheet.create({
     borderRadius: 26,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#22c55e',
-    shadowColor: '#16a34a',
+    backgroundColor: COLORS.success,
+    shadowColor: COLORS.successStrong,
     shadowOpacity: 0.2,
     shadowOffset: { width: 0, height: 6 },
     shadowRadius: 8,
     elevation: 4,
   },
   imageQuickActionIconAlt: {
-    backgroundColor: '#0ea5e9',
-    shadowColor: '#0284c7',
+    backgroundColor: COLORS.info,
+    shadowColor: COLORS.infoDark,
   },
   voiceHintText: {
     marginTop: 10,
-    color: '#475467',
+    color: COLORS.textSecondary,
     fontSize: 13,
     lineHeight: 18,
   },
   detectFeedbackText: {
     marginTop: 10,
-    color: '#b42318',
+    color: COLORS.dangerDeep,
     fontSize: 13,
     lineHeight: 18,
     fontWeight: '500',
   },
   imageQuickActionTitle: {
-    color: '#344054',
+    color: COLORS.textBody,
     fontWeight: '700',
     fontSize: 14,
   },
@@ -1564,13 +1485,13 @@ const styles = StyleSheet.create({
   },
   loadingText: {
     fontSize: 14,
-    color: '#475467',
+    color: COLORS.textSecondary,
   },
   primaryButton: {
     marginTop: 16,
     minHeight: 48,
     borderRadius: 12,
-    backgroundColor: '#ff5a00',
+    backgroundColor: COLORS.brandAccent,
     alignItems: 'center',
     justifyContent: 'center',
     flexDirection: 'row',
@@ -1578,29 +1499,29 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
   },
   recordingButton: {
-    backgroundColor: '#dc2626',
+    backgroundColor: COLORS.dangerDark,
   },
   primaryButtonText: {
-    color: '#ffffff',
+    color: COLORS.white,
     fontSize: 15,
     fontWeight: '700',
   },
   descriptionText: {
     fontSize: 14,
     lineHeight: 22,
-    color: '#475467',
+    color: COLORS.textSecondary,
     marginBottom: 14,
   },
   editorList: {
     gap: 10,
   },
   editorRow: {
-    backgroundColor: '#f8fafc',
+    backgroundColor: COLORS.background,
     borderRadius: 12,
     paddingHorizontal: 10,
     paddingVertical: 8,
     borderWidth: 1,
-    borderColor: '#eef2f6',
+    borderColor: COLORS.borderSubtle,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
@@ -1615,11 +1536,11 @@ const styles = StyleSheet.create({
     height: 42,
     borderRadius: 10,
     borderWidth: 1,
-    borderColor: '#d0d5dd',
+    borderColor: COLORS.borderStrong,
     paddingHorizontal: 10,
     fontSize: 15,
-    color: '#101828',
-    backgroundColor: '#ffffff',
+    color: COLORS.text,
+    backgroundColor: COLORS.surface,
   },
   deleteButton: {
     width: 32,
@@ -1635,7 +1556,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   addMoreText: {
-    color: '#ff5a00',
+    color: COLORS.brandAccent,
     fontSize: 15,
     fontWeight: '600',
   },
@@ -1650,14 +1571,14 @@ const styles = StyleSheet.create({
     minHeight: 48,
     borderRadius: 12,
     borderWidth: 1.5,
-    borderColor: '#c7ced6',
+    borderColor: COLORS.borderStrong,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 14,
-    backgroundColor: '#fff',
+    backgroundColor: COLORS.surface,
   },
   outlineButtonText: {
-    color: '#344054',
+    color: COLORS.textBody,
     fontSize: 15,
     fontWeight: '600',
   },
@@ -1666,20 +1587,20 @@ const styles = StyleSheet.create({
     marginTop: 0,
   },
   limitButton: {
-    backgroundColor: '#b45309',
-    borderColor: '#f59e0b',
+    backgroundColor: COLORS.warningDark,
+    borderColor: COLORS.warning,
     borderWidth: 1,
   },
   summaryBox: {
-    backgroundColor: '#f9fafb',
+    backgroundColor: COLORS.surfaceAlt,
     borderRadius: 14,
     padding: 12,
     borderWidth: 1,
-    borderColor: '#eaecf0',
+    borderColor: COLORS.border,
   },
   summaryLabel: {
     fontSize: 14,
-    color: '#475467',
+    color: COLORS.textSecondary,
     marginBottom: 8,
     fontWeight: '600',
   },
@@ -1692,10 +1613,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: 999,
-    backgroundColor: '#fff0e8',
+    backgroundColor: COLORS.primarySoft,
   },
   summaryTagText: {
-    color: '#ff5a00',
+    color: COLORS.brandAccent,
     fontWeight: '600',
     fontSize: 13,
   },
@@ -1709,26 +1630,26 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 8,
     borderRadius: 999,
-    backgroundColor: '#f3f4f6',
+    backgroundColor: COLORS.surfaceSubtle,
   },
   recipeTabActive: {
-    backgroundColor: '#ff5a00',
+    backgroundColor: COLORS.brandAccent,
   },
   recipeTabText: {
     fontSize: 13,
-    color: '#344054',
+    color: COLORS.textBody,
     fontWeight: '600',
   },
   recipeTabTextActive: {
-    color: '#fff',
+    color: COLORS.white,
   },
   recipeDetailCard: {
     marginTop: 14,
     borderRadius: 16,
     borderWidth: 1,
-    borderColor: '#e5e7eb',
+    borderColor: COLORS.divider,
     padding: 12,
-    backgroundColor: '#fff',
+    backgroundColor: COLORS.surface,
   },
   recipeHeroWrap: {
     position: 'relative',
@@ -1750,16 +1671,16 @@ const styles = StyleSheet.create({
     width: 36,
     height: 36,
     borderRadius: 18,
-    backgroundColor: '#ffffff',
+    backgroundColor: COLORS.surface,
     borderWidth: 1,
-    borderColor: '#e4e7ec',
+    borderColor: COLORS.border,
     alignItems: 'center',
     justifyContent: 'center',
   },
   recipeDetailTitle: {
     fontSize: 26,
     fontWeight: '700',
-    color: '#111827',
+    color: COLORS.text,
   },
   recipeDetailHeader: {
     flexDirection: 'row',
@@ -1771,9 +1692,9 @@ const styles = StyleSheet.create({
     width: 44,
     height: 44,
     borderRadius: 12,
-    backgroundColor: '#f0f9ff',
+    backgroundColor: COLORS.infoSoft,
     borderWidth: 1,
-    borderColor: '#e0f2fe',
+    borderColor: COLORS.infoBorder,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1783,7 +1704,7 @@ const styles = StyleSheet.create({
   },
   recipeMetaItem: {
     fontSize: 14,
-    color: '#475467',
+    color: COLORS.textSecondary,
     fontWeight: '600',
   },
   sectionTitle: {
@@ -1791,14 +1712,14 @@ const styles = StyleSheet.create({
     marginBottom: 8,
     fontSize: 18,
     fontWeight: '700',
-    color: '#101828',
+    color: COLORS.text,
   },
   bulletList: {
     gap: 6,
   },
   bulletText: {
     fontSize: 15,
-    color: '#374151',
+    color: COLORS.textBody,
     lineHeight: 22,
   },
   stepsList: {
@@ -1813,32 +1734,32 @@ const styles = StyleSheet.create({
     width: 24,
     height: 24,
     borderRadius: 12,
-    backgroundColor: '#ff5a00',
+    backgroundColor: COLORS.brandAccent,
     alignItems: 'center',
     justifyContent: 'center',
     marginTop: 2,
   },
   stepIndexText: {
-    color: '#fff',
+    color: COLORS.white,
     fontSize: 12,
     fontWeight: '700',
   },
   stepContent: {
     flex: 1,
     fontSize: 15,
-    color: '#374151',
+    color: COLORS.textBody,
     lineHeight: 22,
   },
   emptySuggestion: {
     marginTop: 12,
     borderRadius: 12,
-    backgroundColor: '#f9fafb',
+    backgroundColor: COLORS.surfaceAlt,
     borderWidth: 1,
-    borderColor: '#eaecf0',
+    borderColor: COLORS.border,
     padding: 12,
   },
   emptySuggestionText: {
-    color: '#64748b',
+    color: COLORS.textMuted,
     fontSize: 14,
   },
   emptySuggestionLarge: {
@@ -1846,34 +1767,34 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     paddingVertical: 40,
-    backgroundColor: '#f8fafc',
+    backgroundColor: COLORS.background,
     borderRadius: 16,
     borderWidth: 1,
-    borderColor: '#e2e8f0',
+    borderColor: COLORS.border,
     borderStyle: 'dashed',
   },
   emptySuggestionTextLarge: {
     marginTop: 16,
     fontSize: 16,
-    color: '#64748b',
+    color: COLORS.textMuted,
     textAlign: 'center',
     paddingHorizontal: 20,
     lineHeight: 24,
   },
   retryButton: {
     marginTop: 24,
-    backgroundColor: '#ff5a00',
+    backgroundColor: COLORS.brandAccent,
     paddingHorizontal: 24,
     paddingVertical: 12,
     borderRadius: 99,
-    shadowColor: '#ff5a00',
+    shadowColor: COLORS.brandAccent,
     shadowOpacity: 0.2,
     shadowOffset: { width: 0, height: 4 },
     shadowRadius: 8,
     elevation: 3,
   },
   retryButtonText: {
-    color: '#ffffff',
+    color: COLORS.white,
     fontSize: 15,
     fontWeight: '700',
   },
@@ -1881,74 +1802,25 @@ const styles = StyleSheet.create({
     width: 44,
     height: 44,
     borderRadius: 22,
-    backgroundColor: '#fff7ed',
+    backgroundColor: COLORS.primarySoft,
     borderWidth: 1,
-    borderColor: '#ffedd5',
+    borderColor: COLORS.primaryTint,
     alignItems: 'center',
     justifyContent: 'center',
-    shadowColor: '#f97316',
+    shadowColor: COLORS.primary,
     shadowOpacity: 0.1,
     shadowOffset: { width: 0, height: 2 },
     shadowRadius: 4,
     elevation: 2,
   },
   shoppingToggleBtnActive: {
-    backgroundColor: '#f97316',
-    borderColor: '#f97316',
+    backgroundColor: COLORS.primary,
+    borderColor: COLORS.primary,
   },
   expandedIngredients: {
     marginTop: 12,
-    padding: 12,
-    backgroundColor: '#f8fafc',
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: '#e2e8f0',
-  },
-  expandedHeaderRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 8,
-  },
-  expandedTitle: {
-    fontSize: 14,
-    fontFamily: FONT_BOLD,
-    color: '#475569',
-  },
-  miniCookNowBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: '#10b981',
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 8,
-  },
-  miniCookNowBtnText: {
-    color: '#fff',
-    fontSize: 12,
-    fontWeight: '800',
-  },
-  ingredientRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 8,
-    borderBottomWidth: 1,
-    borderBottomColor: '#f1f5f9',
-  },
-  ingCheckbox: {
-    marginRight: 10,
-  },
-  ingName: {
-    flex: 1,
-    fontSize: 15,
-    color: '#334155',
-  },
-  ingNameChecked: {
-    textDecorationLine: 'line-through',
-    color: '#94a3b8',
-  },
-  ingAddBtn: {
-    padding: 4,
+    borderColor: COLORS.border,
   },
 });

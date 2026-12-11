@@ -1,29 +1,44 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
 import {
-  StyleSheet,
-  View,
-  Text,
-  ScrollView,
-  Pressable,
   ActivityIndicator,
   Alert,
   Dimensions,
-  Modal,
   Image,
+  Modal,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
-import { AppHeader, AppBottomNav, AppAccountMenu } from '../components/AppChrome';
 import { authRequest } from '../services/client';
+import { getFriendlyErrorMessage } from '../utils/errorMessages';
+import {
+  AppButton,
+  AppCard,
+  AppModal,
+  COLORS,
+  LoadingState,
+  ScreenShell,
+  StatusBadge,
+  THEME,
+} from '../root';
 
 const { width } = Dimensions.get('window');
 
-// Cấu hình SePay (Sử dụng Virtual Account để nhận webhook)
 const BANK_CONFIG = {
-  bankId: 'BIDV', // Dùng chữ BIDV cho SePay QR
-  accountNo: '96247ABC2005', 
+  bankId: 'BIDV',
+  accountNo: '96247ABC2005',
   accountName: 'NGUYEN THI XUAN HOA',
 };
+
+const PREMIUM_FEATURES = [
+  'Nhận gợi ý món ăn không giới hạn (Tối đa 3 lượt/ngày với bản Free)',
+  'Tắt hoàn toàn quảng cáo gây phiền nhiễu',
+  'Mở khóa tính năng xây dựng mâm cơm',
+  'Đóng góp công thức không giới hạn',
+];
 
 const PlanCard = ({ plan, onSelect, isSelected }) => {
   const isBestValue = plan.plan_name?.toLowerCase().includes('năm');
@@ -37,16 +52,17 @@ const PlanCard = ({ plan, onSelect, isSelected }) => {
       ]}
       onPress={() => onSelect(plan)}
     >
-      {isBestValue && (
+      {isBestValue ? (
         <View style={styles.bestBadge}>
           <Text style={styles.bestBadgeText}>TIẾT KIỆM NHẤT</Text>
         </View>
-      )}
+      ) : null}
+
       <View style={styles.planHeader}>
         <MaterialCommunityIcons
           name={isBestValue ? 'crown' : 'star-outline'}
           size={32}
-          color={isBestValue ? '#f59e0b' : '#6366f1'}
+          color={isBestValue ? COLORS.warning : COLORS.admin}
         />
         <View style={styles.planTitleContainer}>
           <Text style={styles.planName}>{plan.plan_name}</Text>
@@ -62,22 +78,12 @@ const PlanCard = ({ plan, onSelect, isSelected }) => {
       <Text style={styles.planDescription}>{plan.description}</Text>
 
       <View style={styles.featuresList}>
-        <View style={styles.featureItem}>
-          <Feather name="check-circle" size={16} color="#10b981" />
-          <Text style={[styles.featureText]}>Nhận gợi ý món ăn không giới hạn (Tối đa 3 lượt/ngày với bản Free)</Text>
-        </View>
-        <View style={styles.featureItem}>
-          <Feather name="check-circle" size={16} color="#10b981" />
-          <Text style={styles.featureText}>Tắt hoàn toàn quảng cáo gây phiền nhiễu</Text>
-        </View>
-        <View style={styles.featureItem}>
-          <Feather name="check-circle" size={16} color="#10b981" />
-          <Text style={styles.featureText}>Mở khóa tính năng xây dựng mâm cơm</Text>
-        </View>
-        <View style={styles.featureItem}>
-          <Feather name="check-circle" size={16} color="#10b981" />
-          <Text style={styles.featureText}>Đóng góp công thức không giới hạn</Text>
-        </View>
+        {PREMIUM_FEATURES.map((feat) => (
+          <View key={feat} style={styles.featureItem}>
+            <Feather name="check-circle" size={16} color={COLORS.success} />
+            <Text style={styles.featureText}>{feat}</Text>
+          </View>
+        ))}
       </View>
     </Pressable>
   );
@@ -101,13 +107,11 @@ export default function UserUpgradeScreen({
   const [loading, setLoading] = useState(true);
   const [selectedPlan, setSelectedPlan] = useState(null);
   const [submitting, setSubmitting] = useState(false);
-  const [menuOpen, setMenuOpen] = useState(false);
 
-  // Payment State
   const [showQR, setShowQR] = useState(false);
   const [showSuccessModal, setShowSuccessModal] = useState(false);
   const [currentPayment, setCurrentPayment] = useState(null);
-  const [timeLeft, setCountdown] = useState(600); // 10 minutes
+  const [timeLeft, setCountdown] = useState(600);
   const timerRef = useRef(null);
   const pollingRef = useRef(null);
 
@@ -144,7 +148,6 @@ export default function UserUpgradeScreen({
     fetchProfile();
   }, [fetchPlans, fetchProfile]);
 
-  // Logic đếm ngược (Chạy riêng mỗi giây)
   useEffect(() => {
     if (showQR && timeLeft > 0) {
       timerRef.current = setInterval(() => {
@@ -152,37 +155,29 @@ export default function UserUpgradeScreen({
       }, 1000);
     }
     return () => clearInterval(timerRef.current);
-  }, [showQR, timeLeft > 0]); // Chỉ chạy lại khi bật QR hoặc hết giờ
+  }, [showQR, timeLeft > 0]);
 
-  // Logic Polling (Kiểm tra trạng thái thanh toán - Tách biệt để không bị reset mỗi giây)
   useEffect(() => {
     if (showQR && currentPayment?.payment_id) {
-      console.log('🔄 Bắt đầu Polling cho giao dịch:', currentPayment.payment_id);
-      
       pollingRef.current = setInterval(async () => {
         try {
           const res = await authRequest(`/api/payments/${currentPayment.payment_id}/status`);
-          console.log('💳 Trạng thái thanh toán:', res.payment?.status);
-          
           if (res.payment?.status === 'SUCCESS') {
-            console.log('✅ Phát hiện thanh toán thành công!');
             handlePaymentSuccess();
           }
         } catch (e) {
           console.warn('⚠️ Lỗi Polling:', e.message);
         }
-      }, 3000); // Kiểm tra mỗi 3 giây
+      }, 3000);
     }
 
     return () => {
       if (pollingRef.current) {
-        console.log('🛑 Dừng Polling');
         clearInterval(pollingRef.current);
       }
     };
   }, [showQR, currentPayment?.payment_id]);
 
-  // Logic xử lý khi hết hạn thanh toán
   useEffect(() => {
     if (showQR && timeLeft === 0) {
       setShowQR(false);
@@ -231,53 +226,50 @@ export default function UserUpgradeScreen({
         setShowQR(true);
       }
     } catch (error) {
-      Alert.alert('Lỗi', error.message || 'Thao tác nâng cấp thất bại.');
+      Alert.alert('Thông báo', getFriendlyErrorMessage(error, 'Không thể thực hiện nâng cấp lúc này. Vui lòng thử lại.'));
     } finally {
       setSubmitting(false);
     }
   };
 
-  const qrUrl = currentPayment 
+  const qrUrl = currentPayment
     ? `https://qr.sepay.vn/img?bank=${BANK_CONFIG.bankId}&acc=${BANK_CONFIG.accountNo}&amount=${currentPayment.amount}&des=${currentPayment.internal_reference}`
     : '';
 
-  const handleBottomTabPress = (tabKey) => {
-    if (tabKey === 'home') onNavigateHome?.();
-    if (tabKey === 'suggest') onNavigateSuggest?.();
-    if (tabKey === 'menu') onNavigateMeal?.();
-    if (tabKey === 'recipes') onNavigateRecipeSubmission?.();
-    if (tabKey === 'favorites') onNavigateFavorites?.();
-    if (tabKey === 'shopping') onNavigateShopping?.();
-  };
-
   return (
-    <SafeAreaView style={styles.screen} edges={['top', 'bottom']}>
-      <AppHeader 
-        user={user} 
-        onUpgradePress={fetchProfile} 
-        isGuest={false} 
-        onAccountPress={() => setMenuOpen(true)} 
-      />
-
-      <AppAccountMenu 
-        visible={menuOpen}
-        onClose={() => setMenuOpen(false)}
-        user={user}
-        onAchievementPress={onAchievementPress}
-        onLogout={onLogout}
-      />
-      
+    <ScreenShell
+      role="user"
+      activeKey="upgrade"
+      isGuest={false}
+      user={user}
+      usageCount={usageCount}
+      onUpgradePress={fetchProfile}
+      onLogout={onLogout}
+      onAchievementPress={onAchievementPress}
+      navHandlers={{
+        home: onNavigateHome,
+        suggest: onNavigateSuggest,
+        menu: onNavigateMeal,
+        recipes: onNavigateRecipeSubmission,
+        favorites: onNavigateFavorites,
+        shopping: onNavigateShopping,
+      }}
+    >
       <ScrollView style={styles.container} contentContainerStyle={styles.scrollContent}>
         {user?.premium ? (
-          <View style={styles.currentPlanBox}>
+          <AppCard variant="warning" style={styles.currentPlanBox}>
             <View style={styles.premiumHeader}>
               <View style={styles.crownCircle}>
-                <MaterialCommunityIcons name="crown" size={32} color="#fff" />
+                <MaterialCommunityIcons name="crown" size={32} color={COLORS.white} />
               </View>
               <View style={styles.premiumTitle}>
-                <View style={styles.premiumBadgeContainer}>
-                  <Text style={styles.premiumBadgeText}>PREMIUM MEMBER</Text>
-                </View>
+                <StatusBadge
+                  tone="warning"
+                  size="sm"
+                  label="PREMIUM MEMBER"
+                  style={styles.premiumBadgeContainer}
+                  textStyle={styles.premiumBadgeText}
+                />
                 <View style={styles.currentPlanNameWrap}>
                   <Text style={styles.currentPlanName}>{user.premium.planName}</Text>
                 </View>
@@ -286,13 +278,16 @@ export default function UserUpgradeScreen({
             <View style={styles.premiumDivider} />
             <View style={styles.expiryBox}>
               <View style={styles.expiryIconBox}>
-                <Feather name="calendar" size={14} color="#d97706" />
+                <Feather name="calendar" size={14} color={COLORS.warningAmber} />
               </View>
               <Text style={styles.expiryText}>
-                Hạn dùng đến: <Text style={styles.expiryDate}>{new Date(user.premium.expiryDate).toLocaleDateString('vi-VN')}</Text>
+                Hạn dùng đến:{' '}
+                <Text style={styles.expiryDate}>
+                  {new Date(user.premium.expiryDate).toLocaleDateString('vi-VN')}
+                </Text>
               </Text>
             </View>
-          </View>
+          </AppCard>
         ) : (
           <View style={styles.header}>
             <Text style={styles.title}>Nâng cấp tài khoản</Text>
@@ -301,7 +296,7 @@ export default function UserUpgradeScreen({
         )}
 
         {loading ? (
-          <View style={styles.center}><ActivityIndicator size="large" color="#6366f1" /></View>
+          <LoadingState message="Đang tải các gói nâng cấp..." color={COLORS.admin} style={styles.center} />
         ) : (
           <View style={styles.plansContainer}>
             {plans.map((plan) => (
@@ -315,351 +310,287 @@ export default function UserUpgradeScreen({
           </View>
         )}
 
-        {!user?.premium && (
+        {!user?.premium ? (
           <View style={styles.footer}>
-            <Pressable
-              style={({ pressed }) => [
-                styles.upgradeBtn,
-                (!selectedPlan || submitting) && styles.disabledBtn,
-                pressed && styles.upgradeBtnPressed
-              ]}
+            <AppButton
+              title="NÂNG CẤP NGAY"
               onPress={handleUpgrade}
+              loading={submitting}
               disabled={!selectedPlan || submitting}
-            >
-              {submitting ? (
-                <ActivityIndicator color="#fff" />
-              ) : (
-                <View style={styles.upgradeBtnInner}>
-                  <MaterialCommunityIcons name="crown" size={24} color="#fff" style={styles.btnIcon} />
-                  <Text style={styles.upgradeBtnText}>NÂNG CẤP NGAY</Text>
-                </View>
-              )}
-            </Pressable>
+              fullWidth
+              size="lg"
+              leftIcon={<MaterialCommunityIcons name="crown" size={22} color={COLORS.white} />}
+              style={styles.upgradeBtn}
+              textStyle={styles.upgradeBtnText}
+            />
             <Text style={styles.disclaimer}>
               Bằng cách nâng cấp, bạn đồng ý với các Điều khoản và Chính sách của chúng tôi.
             </Text>
           </View>
-        )}
+        ) : null}
       </ScrollView>
 
-      {/* MODAL THANH TOÁN QR */}
-      <Modal visible={showQR} transparent animationType="fade">
-        <View style={styles.modalOverlay}>
-          <View style={styles.qrCard}>
-            <View style={styles.qrHeader}>
-              <Text style={styles.qrTitle}>Quét mã thanh toán</Text>
-              <Pressable onPress={() => setShowQR(false)} hitSlop={10}>
-                <Feather name="x" size={24} color="#94a3b8" />
-              </Pressable>
-            </View>
+      <AppModal
+        visible={showQR}
+        onClose={() => setShowQR(false)}
+        title="Quét mã thanh toán"
+        contentStyle={styles.qrModalCard}
+      >
+        <View style={styles.qrInner}>
+          <View style={styles.qrContainer}>
+            {qrUrl ? (
+              <Image source={{ uri: qrUrl }} style={styles.qrImage} resizeMode="contain" />
+            ) : (
+              <ActivityIndicator size="large" color={COLORS.primary} />
+            )}
+          </View>
 
-            <View style={styles.qrContainer}>
-              {qrUrl ? (
-                <Image source={{ uri: qrUrl }} style={styles.qrImage} resizeMode="contain" />
-              ) : (
-                <ActivityIndicator size="large" color="#6366f1" />
-              )}
+          <View style={styles.paymentInfo}>
+            <View style={styles.infoRow}>
+              <Text style={styles.infoLabel}>Nội dung chuyển khoản:</Text>
+              <Text style={styles.infoValueHighlight}>{currentPayment?.internal_reference}</Text>
             </View>
-
-            <View style={styles.paymentInfo}>
-              <View style={styles.infoRow}>
-                <Text style={styles.infoLabel}>Nội dung chuyển khoản:</Text>
-                <Text style={styles.infoValueHighlight}>{currentPayment?.internal_reference}</Text>
-              </View>
-              <View style={styles.infoRow}>
-                <Text style={styles.infoLabel}>Số tiền:</Text>
-                <Text style={styles.infoValue}>
-                  {new Intl.NumberFormat('vi-VN').format(currentPayment?.amount || 0)}đ
-                </Text>
-              </View>
-            </View>
-
-            <View style={styles.timerBox}>
-              <Text style={styles.timerLabel}>Tự động đóng sau:</Text>
-              <Text style={styles.timerValue}>{formatTime(timeLeft)}</Text>
-            </View>
-
-            <View style={styles.pollingBox}>
-              <ActivityIndicator size="small" color="#10b981" />
-              <Text style={styles.pollingText}>Đang chờ hệ thống xác nhận thanh toán...</Text>
+            <View style={styles.infoRow}>
+              <Text style={styles.infoLabel}>Số tiền:</Text>
+              <Text style={styles.infoValue}>
+                {new Intl.NumberFormat('vi-VN').format(currentPayment?.amount || 0)}đ
+              </Text>
             </View>
           </View>
+
+          <View style={styles.timerBox}>
+            <Text style={styles.timerLabel}>Tự động đóng sau:</Text>
+            <Text style={styles.timerValue}>{formatTime(timeLeft)}</Text>
+          </View>
+
+          <View style={styles.pollingBox}>
+            <ActivityIndicator size="small" color={COLORS.success} />
+            <Text style={styles.pollingText}>Đang chờ hệ thống xác nhận thanh toán...</Text>
+          </View>
         </View>
-      </Modal>
+      </AppModal>
 
-      <AppBottomNav
-        activeKey="upgrade"
-        onTabPress={handleBottomTabPress}
-        user={user}
-        usageCount={usageCount}
-      />
-
-      {/* MODAL THÀNH CÔNG */}
       <Modal visible={showSuccessModal} transparent animationType="slide">
         <View style={styles.modalOverlay}>
           <View style={styles.successCard}>
             <View style={styles.successIconCircle}>
-              <MaterialCommunityIcons name="crown" size={50} color="#fff" />
+              <MaterialCommunityIcons name="crown" size={50} color={COLORS.white} />
             </View>
             <Text style={styles.successTitle}>Nâng cấp thành công!</Text>
             <Text style={styles.successMessage}>
               Chúc mừng bạn đã trở thành hội viên Premium của NutriChef. Hãy tận hưởng các đặc quyền dành riêng cho bạn!
             </Text>
-            <Pressable style={styles.successBtn} onPress={handleCloseSuccess}>
-              <Text style={styles.successBtnText} numberOfLines={1}>Bắt đầu trải nghiệm</Text>
-            </Pressable>
+            <AppButton
+              title="Bắt đầu trải nghiệm"
+              onPress={handleCloseSuccess}
+              fullWidth
+              style={styles.successBtn}
+            />
           </View>
         </View>
       </Modal>
-    </SafeAreaView>
+    </ScreenShell>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: '#f8fafc' },
   container: { flex: 1 },
   scrollContent: { padding: 20, paddingBottom: 40 },
   header: { alignItems: 'center', marginBottom: 30 },
-  title: { fontSize: 28, fontWeight: '900', color: '#0f172a' },
-  subtitle: { fontSize: 14, color: '#64748b', marginTop: 8, textAlign: 'center' },
-  center: { paddingVertical: 100 },
+  title: { fontSize: 28, fontWeight: '900', color: COLORS.text },
+  subtitle: { fontSize: 14, color: COLORS.textMuted, marginTop: 8, textAlign: 'center' },
+  center: { paddingVertical: 80 },
   plansContainer: { gap: 20 },
   planCard: {
-    backgroundColor: '#fff',
+    backgroundColor: COLORS.surface,
     borderRadius: 24,
     padding: 24,
     borderWidth: 2,
-    borderColor: '#e2e8f0',
+    borderColor: COLORS.border,
     position: 'relative',
   },
   planCardSelected: {
-    borderColor: '#6366f1',
-    backgroundColor: '#f5f7ff',
+    borderColor: COLORS.primary,
+    backgroundColor: COLORS.primarySoft,
   },
   planCardBest: {
-    borderColor: '#f59e0b',
+    borderColor: COLORS.warning,
   },
   bestBadge: {
     position: 'absolute',
     top: -12,
     right: 24,
-    backgroundColor: '#f59e0b',
+    backgroundColor: COLORS.warning,
     paddingHorizontal: 14,
     paddingVertical: 6,
-    borderRadius: 10,
-    shadowColor: '#f59e0b',
+    borderRadius: THEME.radius.sm,
+    shadowColor: COLORS.warning,
     shadowOpacity: 0.3,
     shadowOffset: { width: 0, height: 4 },
     shadowRadius: 6,
     elevation: 3,
   },
-  bestBadgeText: { color: '#fff', fontSize: 11, fontWeight: '700', letterSpacing: 0.5 },
+  bestBadgeText: { color: COLORS.white, fontSize: 11, fontWeight: '700', letterSpacing: 0.5 },
   planHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 16 },
   planTitleContainer: { marginLeft: 16 },
-  planName: { fontSize: 20, fontWeight: '800', color: '#1e293b' },
-  planDuration: { fontSize: 12, color: '#64748b', marginTop: 2 },
-  planPrice: { fontSize: 24, fontWeight: '900', color: '#0f172a', marginBottom: 8 },
-  currency: { fontSize: 14, color: '#64748b' },
-  planDescription: { fontSize: 14, color: '#475569', marginBottom: 20, lineHeight: 20 },
-  featuresList: { borderTopWidth: 1, borderTopColor: '#f1f5f9', paddingTop: 16, gap: 12, marginBottom: 24 },
+  planName: { fontSize: 20, fontWeight: '800', color: COLORS.textHeading },
+  planDuration: { fontSize: 12, color: COLORS.textMuted, marginTop: 2 },
+  planPrice: { fontSize: 24, fontWeight: '900', color: COLORS.text, marginBottom: 8 },
+  currency: { fontSize: 14, color: COLORS.textMuted },
+  planDescription: { fontSize: 14, color: COLORS.textSecondary, marginBottom: 20, lineHeight: 20 },
+  featuresList: {
+    borderTopWidth: 1,
+    borderTopColor: COLORS.borderSubtle,
+    paddingTop: 16,
+    gap: 12,
+    marginBottom: 8,
+  },
   featureItem: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  featureText: { fontSize: 13, color: '#334155', fontWeight: '500', marginRight: 8 },
-  footer: { marginTop: 40, alignItems: 'center' },
+  featureText: { flex: 1, fontSize: 13, color: COLORS.textBody, fontWeight: '500' },
+  footer: { marginTop: 32, alignItems: 'center' },
   upgradeBtn: {
-    backgroundColor: '#6366f1',
-    width: '100%',
-    paddingVertical: 18,
     borderRadius: 24,
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#6366f1',
-    shadowOpacity: 0.3,
-    shadowOffset: { width: 0, height: 8 },
-    shadowRadius: 16,
-    elevation: 8,
+    minHeight: 58,
   },
-  upgradeBtnPressed: {
-    transform: [{ scale: 0.98 }],
-    backgroundColor: '#4f46e5',
-    shadowOffset: { width: 0, height: 4 },
-    shadowRadius: 8,
+  upgradeBtnText: {
+    fontSize: 17,
+    letterSpacing: 1,
+    textTransform: 'uppercase',
   },
-  upgradeBtnInner: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  upgradeBtnText: { color: '#fff', fontSize: 17, fontWeight: '700', letterSpacing: 1, textTransform: 'uppercase' },
-  btnIcon: { marginRight: 4 },
-  disabledBtn: { opacity: 0.5, backgroundColor: '#94a3b8', shadowOpacity: 0 },
-  disclaimer: { fontSize: 11, color: '#94a3b8', marginTop: 16, textAlign: 'center' },
+  disclaimer: { fontSize: 11, color: COLORS.textPlaceholder, marginTop: 16, textAlign: 'center' },
 
-  // Styles cho Premium User
   currentPlanBox: {
-    backgroundColor: '#fff',
     borderRadius: 28,
     padding: 24,
     marginBottom: 30,
     borderWidth: 1.5,
-    borderColor: '#fde68a',
-    backgroundColor: '#fffbeb',
-    shadowColor: '#f59e0b',
-    shadowOpacity: 0.1,
-    shadowOffset: { width: 0, height: 10 },
-    shadowRadius: 20,
-    elevation: 5,
   },
   premiumHeader: { flexDirection: 'row', alignItems: 'center', gap: 18 },
   crownCircle: {
     width: 60,
     height: 60,
     borderRadius: 30,
-    backgroundColor: '#f59e0b',
+    backgroundColor: COLORS.warning,
     justifyContent: 'center',
     alignItems: 'center',
-    shadowColor: '#f59e0b',
+    shadowColor: COLORS.warning,
     shadowOpacity: 0.4,
     shadowOffset: { width: 0, height: 4 },
     shadowRadius: 8,
   },
+  premiumTitle: { flex: 1 },
   premiumBadgeContainer: {
-    backgroundColor: '#fef3c7',
-    paddingHorizontal: 12,
-    paddingVertical: 5,
-    borderRadius: 999,
-    alignSelf: 'flex-start',
+    borderRadius: THEME.radius.pill,
+    backgroundColor: COLORS.warningTint,
     marginBottom: 6,
-    borderWidth: 1,
-    borderColor: '#fde68a',
-    shadowColor: '#f59e0b',
-    shadowOpacity: 0.08,
-    shadowOffset: { width: 0, height: 2 },
-    shadowRadius: 4,
-    elevation: 1,
   },
-  premiumBadgeText: { 
-    color: '#d97706', 
-    fontSize: 10, 
-    fontWeight: '900', 
+  premiumBadgeText: {
+    color: COLORS.warningAmber,
+    fontSize: 10,
+    fontWeight: '900',
     letterSpacing: 1.1,
-    textTransform: 'uppercase',
   },
   currentPlanNameWrap: {
     alignSelf: 'flex-start',
-    backgroundColor: '#fff7ed',
+    backgroundColor: COLORS.primarySoft,
     borderWidth: 1,
-    borderColor: '#fcd34d',
+    borderColor: COLORS.warningBorderStrong,
     borderRadius: 16,
     paddingHorizontal: 12,
     paddingVertical: 8,
-    shadowColor: '#f59e0b',
-    shadowOpacity: 0.12,
-    shadowOffset: { width: 0, height: 3 },
-    shadowRadius: 6,
-    elevation: 2,
   },
   currentPlanName: {
-    fontSize: 24,
+    fontSize: 22,
     fontWeight: '900',
-    color: '#92400e',
+    color: COLORS.warningDeep,
     letterSpacing: -0.4,
     lineHeight: 28,
     textTransform: 'uppercase',
   },
   premiumDivider: {
     height: 1,
-    backgroundColor: '#fde68a',
+    backgroundColor: COLORS.warningBorder,
     marginVertical: 20,
-    opacity: 0.6,
+    opacity: 0.7,
   },
   expiryBox: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   expiryIconBox: {
     width: 28,
     height: 28,
     borderRadius: 14,
-    backgroundColor: '#fef3c7',
+    backgroundColor: COLORS.warningTint,
     justifyContent: 'center',
     alignItems: 'center',
   },
-  expiryText: { fontSize: 15, color: '#92400e', fontWeight: '500' },
-  expiryDate: { fontWeight: '800', color: '#d97706' },
+  expiryText: { fontSize: 15, color: COLORS.warningDeep, fontWeight: '500' },
+  expiryDate: { fontWeight: '800', color: COLORS.warningAmber },
 
-  // Styles cho Modal QR
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.6)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 20,
+  qrModalCard: {
+    borderRadius: 28,
   },
-  qrCard: {
-    backgroundColor: '#fff',
-    width: '100%',
-    borderRadius: 32,
-    padding: 24,
+  qrInner: {
     alignItems: 'center',
   },
-  qrHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    width: '100%',
-    marginBottom: 20,
-    alignItems: 'center',
-  },
-  qrTitle: { fontSize: 20, fontWeight: '800', color: '#0f172a' },
   qrContainer: {
-    width: width * 0.7,
-    height: width * 0.7,
-    backgroundColor: '#f8fafc',
+    width: width * 0.65,
+    height: width * 0.65,
+    backgroundColor: COLORS.background,
     borderRadius: 24,
     justifyContent: 'center',
     alignItems: 'center',
     marginBottom: 20,
     borderWidth: 1,
-    borderColor: '#f1f5f9',
+    borderColor: COLORS.borderSubtle,
   },
   qrImage: { width: '90%', height: '90%' },
-  paymentInfo: { width: '100%', gap: 12, marginBottom: 24 },
+  paymentInfo: { width: '100%', gap: 12, marginBottom: 20 },
   infoRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  infoLabel: { fontSize: 14, color: '#64748b' },
-  infoValue: { fontSize: 16, fontWeight: '800', color: '#0f172a' },
-  infoValueHighlight: { fontSize: 16, fontWeight: '900', color: '#6366f1' },
+  infoLabel: { fontSize: 14, color: COLORS.textMuted },
+  infoValue: { fontSize: 16, fontWeight: '800', color: COLORS.text },
+  infoValueHighlight: { fontSize: 16, fontWeight: '900', color: COLORS.primary },
   timerBox: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    backgroundColor: '#fef2f2',
+    backgroundColor: COLORS.dangerSoft,
     paddingHorizontal: 16,
     paddingVertical: 8,
     borderRadius: 12,
-    marginBottom: 24,
+    marginBottom: 16,
   },
-  timerLabel: { fontSize: 13, color: '#ef4444', fontWeight: '600' },
-  timerValue: { fontSize: 15, color: '#ef4444', fontWeight: '800' },
+  timerLabel: { fontSize: 13, color: COLORS.danger, fontWeight: '600' },
+  timerValue: { fontSize: 15, color: COLORS.danger, fontWeight: '800' },
   pollingBox: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    backgroundColor: '#f0fdf4',
-    padding: 16,
+    backgroundColor: COLORS.successTint,
+    padding: 14,
     borderRadius: 16,
     width: '100%',
   },
-  pollingText: { flex: 1, fontSize: 13, color: '#15803d', fontWeight: '600' },
-  // Success Modal Styles
+  pollingText: { flex: 1, fontSize: 13, color: COLORS.successDeep, fontWeight: '600' },
+
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: COLORS.backdrop,
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 20,
+  },
   successCard: {
-    backgroundColor: '#fff',
+    backgroundColor: COLORS.surface,
     width: '90%',
     borderRadius: 32,
     padding: 30,
     alignItems: 'center',
-    shadowColor: '#10b981',
-    shadowOpacity: 0.2,
-    shadowOffset: { width: 0, height: 10 },
-    shadowRadius: 20,
-    elevation: 10,
+    ...THEME.shadow.elevated,
   },
   successIconCircle: {
     width: 100,
     height: 100,
     borderRadius: 50,
-    backgroundColor: '#f59e0b',
+    backgroundColor: COLORS.warning,
     justifyContent: 'center',
     alignItems: 'center',
     marginBottom: 20,
@@ -667,29 +598,18 @@ const styles = StyleSheet.create({
   successTitle: {
     fontSize: 24,
     fontWeight: '900',
-    color: '#0f172a',
+    color: COLORS.text,
     marginBottom: 12,
     textAlign: 'center',
   },
   successMessage: {
     fontSize: 15,
-    color: '#64748b',
+    color: COLORS.textMuted,
     textAlign: 'center',
     lineHeight: 22,
-    marginBottom: 30,
+    marginBottom: 28,
   },
   successBtn: {
-    backgroundColor: '#0f172a',
-    paddingVertical: 16,
-    paddingHorizontal: 30,
-    borderRadius: 16,
-    width: '100%',
-    alignItems: 'center',
-  },
-  successBtnText: {
-    color: '#fff',
-    fontSize: 15,
-    fontWeight: '800',
+    backgroundColor: COLORS.text,
   },
 });
-

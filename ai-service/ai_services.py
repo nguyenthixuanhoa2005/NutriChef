@@ -2,12 +2,20 @@ from flask import Flask, request, jsonify
 import speech_recognition as sr
 import os
 import re
+import subprocess
 import unicodedata
 from ultralytics import YOLO
-from pydub import AudioSegment 
+from PIL import Image
 import requests
 import time
 import shutil
+
+try:
+    import imageio_ffmpeg
+except ImportError:
+    imageio_ffmpeg = None
+
+FFMPEG_EXE = shutil.which("ffmpeg") or (imageio_ffmpeg.get_ffmpeg_exe() if imageio_ffmpeg else None)
 
 app = Flask(__name__)
 
@@ -126,9 +134,20 @@ def convert_to_wav(input_path, output_path):
                 shutil.copyfile(input_path, output_path)
                 return True, "Already WAV"
 
-        # 2. Nếu không phải WAV, bắt buộc dùng Pydub (cần FFmpeg)
-        sound = AudioSegment.from_file(input_path)
-        sound.set_channels(1).export(output_path, format="wav")
+        # 2. Nếu không phải WAV, dùng FFmpeg (ưu tiên ffmpeg hệ thống hoặc imageio-ffmpeg)
+        if not FFMPEG_EXE:
+            return False, "SERVER_MISSING_FFMPEG"
+
+        proc = subprocess.run(
+            [FFMPEG_EXE, "-y", "-i", input_path, "-ac", "1", "-ar", "16000", "-f", "wav", output_path],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=30,
+        )
+        if proc.returncode != 0 or not os.path.exists(output_path):
+            err_msg = proc.stderr.decode("utf-8", errors="ignore").strip() or "FFmpeg convert failed"
+            return False, err_msg
+
         return True, "Success"
     except Exception as e:
         err_str = str(e)
@@ -140,25 +159,25 @@ def convert_to_wav(input_path, output_path):
 def detect_voice():
     if 'file' not in request.files: return jsonify({"error": "No file"}), 400
     file = request.files['file']
-    filename = file.filename or "audio.m4a"
-    filepath = os.path.join(UPLOAD_FOLDER, filename)
+    safe_name = os.path.basename(file.filename or "audio.m4a") or "audio.m4a"
+    filepath = os.path.join(UPLOAD_FOLDER, f"{int(time.time() * 1000)}_{safe_name}")
     file.save(filepath)
     
-    wav_path = os.path.join(UPLOAD_FOLDER, f"temp_{int(time.time())}.wav")
+    wav_path = os.path.join(UPLOAD_FOLDER, f"temp_{int(time.time() * 1000)}.wav")
     recognizer = sr.Recognizer()
     try:
         success, err_code = convert_to_wav(filepath, wav_path)
         if not success:
             if err_code == "SERVER_MISSING_FFMPEG":
                 return jsonify({
-                    "error": "Lỗi Server: Thiếu FFmpeg để đọc âm thanh Android.",
-                    "solution": "Hãy chạy lệnh 'winget install ffmpeg' trên máy tính và khởi động lại Server.",
+                    "error": "Lỗi Server: Thiếu FFmpeg để đọc âm thanh.",
+                    "solution": "Hãy cài imageio-ffmpeg trong venv hoặc ffmpeg vào PATH rồi khởi động lại Server.",
                     "status": "error"
                 }), 500
             return jsonify({"error": f"Lỗi chuyển đổi: {err_code}", "status": "error"}), 400
 
         with sr.AudioFile(wav_path) as source:
-            recognizer.adjust_for_ambient_noise(source, duration=0.5)
+            recognizer.adjust_for_ambient_noise(source, duration=0.3)
             audio = recognizer.record(source)
             text = recognizer.recognize_google(audio, language="vi-VN")
             
@@ -174,7 +193,7 @@ def detect_voice():
     except sr.UnknownValueError:
         return jsonify({"error": "AI không nghe rõ bạn nói gì", "status": "fail"}), 422
     except Exception as e:
-        print(f"❌ Lỗi: {str(e)}")
+        print(f"❌ Lỗi voice: {str(e)}")
         return jsonify({"error": str(e), "status": "error"}), 500
     finally:
         for p in [filepath, wav_path]:
@@ -186,10 +205,20 @@ def detect_voice():
 def detect_image():
     if 'file' not in request.files: return jsonify({"error": "No file"}), 400
     file = request.files['file']
-    filepath = os.path.join(UPLOAD_FOLDER, file.filename or "img.jpg")
+    safe_name = os.path.basename(file.filename or "img.jpg") or "img.jpg"
+    filepath = os.path.join(UPLOAD_FOLDER, f"{int(time.time() * 1000)}_{safe_name}")
     file.save(filepath)
+    predict_path = filepath
+    converted_jpg_path = None
     try:
-        results = model.predict(source=filepath, conf=0.2, iou=0.45, save=False)
+        ext = os.path.splitext(filepath)[1].lower()
+        if ext not in ('.jpg', '.jpeg', '.png', '.webp', '.bmp'):
+            converted_jpg_path = f"{filepath}.jpg"
+            with Image.open(filepath) as img:
+                img.convert('RGB').save(converted_jpg_path, format='JPEG')
+            predict_path = converted_jpg_path
+
+        results = model.predict(source=predict_path, conf=0.2, iou=0.45, save=False)
         detected_ingredients = set()
         for result in results:
             for box in result.boxes:
@@ -200,9 +229,13 @@ def detect_image():
                     detected_ingredients.add(canonical)
         return jsonify({"status": "success", "detected_ingredients": sorted(list(detected_ingredients))})
     except Exception as e:
+        print(f"❌ Lỗi image: {str(e)}")
         return jsonify({"error": str(e), "status": "error"}), 500
     finally:
-        if os.path.exists(filepath): os.remove(filepath)
+        for p in [filepath, converted_jpg_path]:
+            if p and os.path.exists(p):
+                try: os.remove(p)
+                except: pass
 
 if __name__ == '__main__':
     app.run(host='0.0.0.0', port=5000, debug=False)

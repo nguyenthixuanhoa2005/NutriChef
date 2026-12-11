@@ -11,12 +11,19 @@ import {
   Text,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
 import Slider from '@react-native-community/slider';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
-import { AppBottomNav, AppHeader, AppAccountMenu } from '../components/AppChrome';
 import { authRequest, request } from '../services/client';
+import {
+  COLORS,
+  FONT_BOLD,
+  FONT_MEDIUM,
+  FONT_REGULAR,
+  IngredientPrepList,
+  ScreenShell,
+} from '../root';
+import { getFriendlyErrorMessage } from '../utils/errorMessages';
 
 // Helpers for storage keys
 const getShoppingListKey = (userId) => `nutrichef_shopping_list_${userId || 'guest'}`;
@@ -53,26 +60,8 @@ const getDishCountForMealTime = (mealTime) => {
   return 5; // Dinner is always 5 dishes.
 };
 
-const FONT_REGULAR = Platform.select({
-  ios: 'AvenirNext-Regular',
-  android: 'sans-serif',
-  default: 'system-ui',
-});
-
-const FONT_MEDIUM = Platform.select({
-  ios: 'AvenirNext-Medium',
-  android: 'sans-serif-medium',
-  default: 'system-ui',
-});
-
-const FONT_BOLD = Platform.select({
-  ios: 'AvenirNext-DemiBold',
-  android: 'sans-serif-condensed',
-  default: 'system-ui',
-});
-
 const resolveRecipeImage = (imageUrl) => {
-  const fallback = 'https://images.unsplash.com/photo-1512621776951-a57141f2eefd?auto=format&fit=crop&w=1200&q=80';
+  const fallback = 'https://res.cloudinary.com/dv1cw8gbs/image/upload/v1796950730/app-goi-y/recipes/seed_veggieBowl.jpg';
   if (!imageUrl) {
     return fallback;
   }
@@ -320,13 +309,13 @@ const goalLabelByKey = (goalKey) => {
 const getDishTypeBadgeInfo = (type) => {
   switch (type) {
     case 'MAIN_DISH':
-      return { label: 'Món chính', color: '#f97316' };
+      return { label: 'Món chính', color: COLORS.primary };
     case 'SIDE_DISH':
-      return { label: 'Món phụ', color: '#10b981' };
+      return { label: 'Món phụ', color: COLORS.success };
     case 'DESSERT':
-      return { label: 'Tráng miệng', color: '#ec4899' };
+      return { label: 'Tráng miệng', color: COLORS.pink };
     default:
-      return { label: 'Khác', color: '#6b7280' };
+      return { label: 'Khác', color: COLORS.textSubtle };
   }
 };
 
@@ -366,7 +355,6 @@ export default function UserMealSetScreen({
   const [recipePool, setRecipePool] = useState(() => cachedMealScreenState?.recipePool || []);
   const [mealItems, setMealItems] = useState(() => cachedMealScreenState?.mealItems || []);
   const [viewMode, setViewMode] = useState(() => cachedMealScreenState?.viewMode || 'builder');
-  const [menuOpen, setMenuOpen] = useState(false);
   const [favoriteRecipeMap, setFavoriteRecipeMap] = useState({});
   const [favoritePendingId, setFavoritePendingId] = useState(null);
   const [saveToastMessage, setSaveToastMessage] = useState('');
@@ -522,7 +510,7 @@ export default function UserMealSetScreen({
         if (!cachedMealScreenState?.recipePool?.length) {
           setLoadingPool(true);
         }
-        const data = await request('/api/recipes/trending?limit=50');
+        const data = await request('/api/recipes/trending?limit=100');
         if (!mounted) {
           return;
         }
@@ -676,23 +664,16 @@ export default function UserMealSetScreen({
       }
 
       try {
-        const statuses = await Promise.all(
-          ids.map(async (id) => {
-            try {
-              const response = await authRequest(`/api/recipes/${id}/favorite-status`);
-              return { id, isFavorite: Boolean(response?.isFavorite) };
-            } catch {
-              return { id, isFavorite: false };
-            }
-          })
-        );
+        const favoriteData = await authRequest('/api/recipes/favorites');
+        const favoriteRows = Array.isArray(favoriteData?.recipes) ? favoriteData.recipes : [];
+        const favoriteIds = new Set(favoriteRows.map((row) => Number(row.recipe_id)));
 
         if (cancelled) {
           return;
         }
 
-        const nextMap = statuses.reduce((acc, item) => {
-          acc[item.id] = item.isFavorite;
+        const nextMap = ids.reduce((acc, id) => {
+          acc[id] = favoriteIds.has(id);
           return acc;
         }, {});
         setFavoriteRecipeMap(nextMap);
@@ -736,7 +717,7 @@ export default function UserMealSetScreen({
         [id]: nextValue,
       }));
     } catch (error) {
-      Alert.alert('Lỗi yêu thích', error.message || 'Không thể cập nhật yêu thích.');
+      Alert.alert('Thông báo', getFriendlyErrorMessage(error, 'Không thể cập nhật trạng thái yêu thích.'));
     } finally {
       setFavoritePendingId(null);
     }
@@ -782,93 +763,16 @@ export default function UserMealSetScreen({
     });
   };
 
-  const renderRecipeIngredients = (recipe) => {
-    const rawIngredients = typeof recipe.ingredients_json === 'string'
-      ? JSON.parse(recipe.ingredients_json)
-      : (recipe.ingredients_json || []);
-    
-    if (rawIngredients.length === 0) {
-      return (
-        <View style={styles.expandedIngredients}>
-          <Text style={styles.emptyIngredientsText}>Không có dữ liệu nguyên liệu.</Text>
-        </View>
-      );
-    }
-
-    const statusMap = localIngredientStatus[recipe.recipe_id] || {};
-    
-    const sorted = [...rawIngredients].sort((a, b) => {
-      const aChecked = statusMap[a.name] || shoppingList.some(c => c.name.toLowerCase() === a.name.toLowerCase() && c.checked);
-      const bChecked = statusMap[b.name] || shoppingList.some(c => c.name.toLowerCase() === b.name.toLowerCase() && c.checked);
-      if (aChecked === bChecked) return 0;
-      return aChecked ? 1 : -1;
-    });
-
-    const allReady = rawIngredients.every(ing => {
-      const isBought = shoppingList.some(cartItem => 
-        cartItem.name.toLowerCase() === ing.name.toLowerCase() && 
-        cartItem.checked
-      );
-      return statusMap[ing.name] || isBought;
-    });
-
-    return (
-      <View style={styles.expandedIngredients}>
-        <View style={styles.expandedHeaderRow}>
-          <Text style={styles.expandedTitle}>Nguyên liệu cần thiết:</Text>
-          {allReady && (
-            <Pressable 
-              onPress={() => onOpenRecipeDetail?.(recipe.recipe_id, { autoStartCooking: true })} 
-              style={styles.miniCookNowBtn}
-            >
-              <MaterialCommunityIcons name="fire" size={14} color="#fff" />
-              <Text style={styles.miniCookNowBtnText}>Nấu ngay</Text>
-            </Pressable>
-          )}
-        </View>
-        {sorted.map((ing, idx) => {
-          const isBought = shoppingList.some(cartItem => 
-            cartItem.name.toLowerCase() === ing.name.toLowerCase() && 
-            cartItem.checked
-          );
-          const isChecked = statusMap[ing.name] || isBought;
-          
-          return (
-            <Pressable 
-              key={`${ing.name}-${idx}`} 
-              style={styles.ingredientRow}
-              onPress={() => toggleLocalIngredient(recipe.recipe_id, ing.name)}
-            >
-              <View style={styles.ingCheckbox}>
-                <MaterialCommunityIcons 
-                  name={isChecked ? 'checkbox-marked' : 'checkbox-blank-outline'} 
-                  size={20} 
-                  color={isChecked ? '#94a3b8' : '#f97316'} 
-                />
-              </View>
-              
-              <Text style={[styles.ingName, isChecked && styles.ingNameChecked]}>
-                {ing.name}{ing.qty ? ` (${ing.qty} ${ing.unit || ''})` : ''}
-              </Text>
-
-              {!isChecked && (
-                <Pressable 
-                  onPress={(e) => {
-                    e.stopPropagation(); // Prevent toggling checkbox
-                    addToShoppingList(ing.name, recipe.title, ing.qty, ing.unit);
-                  }}
-                  style={styles.ingAddBtn}
-                  hitSlop={8}
-                >
-                  <Feather name="plus-circle" size={18} color="#f97316" />
-                </Pressable>
-              )}
-            </Pressable>
-          );
-        })}
-      </View>
-    );
-  };
+  const renderRecipeIngredients = (recipe) => (
+    <IngredientPrepList
+      recipe={recipe}
+      statusMap={localIngredientStatus[recipe.recipe_id] || {}}
+      shoppingList={shoppingList}
+      onToggleIngredient={toggleLocalIngredient}
+      onAddToShopping={addToShoppingList}
+      onCookNow={(recipeId) => onOpenRecipeDetail?.(recipeId, { autoStartCooking: true })}
+    />
+  );
 
   const handleSwapMealItem = (index) => {
     const uniquePool = dedupeRecipes(recipePool);
@@ -945,61 +849,29 @@ export default function UserMealSetScreen({
     });
   };
 
-  const handleBottomTabPress = (tabKey) => {
-    if (tabKey === 'home') {
-      onNavigateHome?.();
-      return;
-    }
-
-    if (tabKey === 'suggest') {
-      onNavigateSuggest?.();
-      return;
-    }
-
-    if (tabKey === 'recipes') {
-      onNavigateRecipeSubmission?.();
-      return;
-    }
-
-    if (tabKey === 'favorites') {
-      onNavigateFavorites?.();
-      return;
-    }
-
-    if (tabKey === 'upgrade') {
-      onNavigateUpgrade?.();
-      return;
-    }
-
-    if (tabKey === 'shopping') {
-      onNavigateShopping?.();
-      return;
-    }
-  };
-
-  const handleAccountPress = () => {
-    setMenuOpen((current) => !current);
-  };
-
   return (
-    <SafeAreaView style={styles.screen} edges={['top', 'bottom']}>
-      <AppHeader
-        user={user}
-        onUpgradePress={onNavigateUpgrade}
-        onLoginPress={onLoginPress}
-        onSignupPress={onSignupPress}
-        isGuest={isGuest}
-        onAccountPress={handleAccountPress}
-      />
-
-      <AppAccountMenu
-        visible={menuOpen}
-        onClose={() => setMenuOpen(false)}
-        user={user}
-        onAchievementPress={onAchievementPress}
-        onLogout={onRequestLogout}
-      />
-
+    <ScreenShell
+      role="user"
+      activeKey="menu"
+      isGuest={isGuest}
+      user={user}
+      usageCount={usageCount}
+      showBottomNav={!isGuest}
+      backgroundColor={COLORS.surfaceSubtle}
+      onLoginPress={onLoginPress}
+      onSignupPress={onSignupPress}
+      onUpgradePress={onNavigateUpgrade}
+      onLogout={onRequestLogout}
+      onAchievementPress={onAchievementPress}
+      navHandlers={{
+        home: onNavigateHome,
+        suggest: onNavigateSuggest,
+        recipes: onNavigateRecipeSubmission,
+        favorites: onNavigateFavorites,
+        upgrade: onNavigateUpgrade,
+        shopping: onNavigateShopping,
+      }}
+    >
       <ScrollView contentContainerStyle={styles.container}>
         {viewMode === 'builder' ? (
           <View style={styles.card}>
@@ -1016,7 +888,7 @@ export default function UserMealSetScreen({
                     <MaterialCommunityIcons
                       name={option.icon}
                       size={20}
-                      color={active ? '#f97316' : '#9ca3af'}
+                      color={active ? COLORS.primary : COLORS.textPlaceholder}
                     />
                     <Text style={[styles.mealTimeText, active && styles.mealTimeTextActive]}>{option.label}</Text>
                   </Pressable>
@@ -1059,9 +931,9 @@ export default function UserMealSetScreen({
               step={CALORIE_STEP}
               value={targetCalories}
               onValueChange={handleCaloriesChange}
-              minimumTrackTintColor="#f97316"
-              maximumTrackTintColor="#e5e7eb"
-              thumbTintColor="#ea580c"
+              minimumTrackTintColor={COLORS.primary}
+              maximumTrackTintColor={COLORS.divider}
+              thumbTintColor={COLORS.primaryDark}
               style={styles.slider}
             />
 
@@ -1080,10 +952,10 @@ export default function UserMealSetScreen({
               disabled={loadingPool || isGeneratingMeal}
             >
               {loadingPool || isGeneratingMeal ? (
-                <ActivityIndicator color="#fff" size="small" />
+                <ActivityIndicator color={COLORS.white} size="small" />
               ) : (
                 <>
-                  <MaterialCommunityIcons name="silverware-fork-knife" size={18} color="#fff" />
+                  <MaterialCommunityIcons name="silverware-fork-knife" size={18} color={COLORS.white} />
                   <Text style={styles.generateButtonText}>Tạo mâm cơm</Text>
                 </>
               )}
@@ -1098,7 +970,7 @@ export default function UserMealSetScreen({
                 style={styles.resultBackButton}
                 onPress={() => setViewMode('builder')}
               >
-                <Feather name="arrow-left" size={16} color="#f97316" />
+                <Feather name="arrow-left" size={16} color={COLORS.primary} />
                 <Text style={styles.resultBackText}>Quay lại</Text>
               </Pressable>
             </View>
@@ -1139,7 +1011,7 @@ export default function UserMealSetScreen({
                           <Text numberOfLines={2} style={styles.menuItemDescription}>{item.recipe.description}</Text>
                         ) : null}
                         <Pressable style={styles.swapButton} onPress={() => handleSwapMealItem(index)}>
-                          <MaterialCommunityIcons name="swap-horizontal" size={16} color="#f97316" />
+                          <MaterialCommunityIcons name="swap-horizontal" size={16} color={COLORS.primary} />
                           <Text style={styles.swapButtonText}>Đổi món này</Text>
                         </Pressable>
                       </View>
@@ -1153,12 +1025,12 @@ export default function UserMealSetScreen({
                             disabled={favoritePendingId === Number(item.recipe?.recipe_id)}
                           >
                             {favoritePendingId === Number(item.recipe?.recipe_id) ? (
-                              <ActivityIndicator size="small" color="#ef4444" />
+                              <ActivityIndicator size="small" color={COLORS.danger} />
                             ) : (
                               <Feather
                                 name="heart"
                                 size={18}
-                                color={favoriteRecipeMap[Number(item.recipe?.recipe_id)] ? '#ef4444' : '#9ca3af'}
+                                color={favoriteRecipeMap[Number(item.recipe?.recipe_id)] ? COLORS.danger : COLORS.textPlaceholder}
                               />
                             )}
                           </Pressable>
@@ -1168,17 +1040,17 @@ export default function UserMealSetScreen({
                             disabled={fetchingRecipeId === item.recipe?.recipe_id}
                           >
                             {fetchingRecipeId === item.recipe?.recipe_id ? (
-                              <ActivityIndicator size="small" color="#f97316" />
+                              <ActivityIndicator size="small" color={COLORS.primary} />
                             ) : (
                               <MaterialCommunityIcons 
                                 name={expandedRecipeId === item.recipe?.recipe_id ? 'chevron-up' : 'format-list-checks'} 
                                 size={18} 
-                                color={expandedRecipeId === item.recipe?.recipe_id ? '#fff' : '#f97316'} 
+                                color={expandedRecipeId === item.recipe?.recipe_id ? COLORS.white : COLORS.primary} 
                               />
                             )}
                           </Pressable>
                           <Pressable onPress={() => onOpenRecipeDetail?.(item.recipe?.recipe_id)}>
-                            <Feather name="eye" size={18} color="#60a5fa" />
+                            <Feather name="eye" size={18} color={COLORS.info} />
                           </Pressable>
                         </View>
                       </View>
@@ -1196,10 +1068,10 @@ export default function UserMealSetScreen({
                 disabled={isSavingMeal}
               >
                 {isSavingMeal ? (
-                  <ActivityIndicator color="#fff" size="small" />
+                  <ActivityIndicator color={COLORS.white} size="small" />
                 ) : (
                   <>
-                    <Feather name="heart" size={16} color="#fff" />
+                    <Feather name="heart" size={16} color={COLORS.white} />
                     <Text style={styles.saveButtonText}>Lưu</Text>
                   </>
                 )}
@@ -1210,10 +1082,10 @@ export default function UserMealSetScreen({
                 disabled={isGeneratingMeal}
               >
                 {isGeneratingMeal ? (
-                  <ActivityIndicator color="#f97316" size="small" />
+                  <ActivityIndicator color={COLORS.primary} size="small" />
                 ) : (
                   <>
-                    <MaterialCommunityIcons name="reload" size={16} color="#f97316" />
+                    <MaterialCommunityIcons name="reload" size={16} color={COLORS.primary} />
                     <Text style={styles.rebuildButtonText}>Tạo lại</Text>
                   </>
                 )}
@@ -1229,30 +1101,17 @@ export default function UserMealSetScreen({
             <Feather
               name={saveToastType === 'error' ? 'x-circle' : 'check-circle'}
               size={24}
-              color={saveToastType === 'error' ? '#b91c1c' : '#16a34a'}
+              color={saveToastType === 'error' ? COLORS.dangerDeep : COLORS.successStrong}
             />
             <Text style={[styles.toastText, saveToastType === 'error' && styles.toastTextError]}>{saveToastMessage}</Text>
           </View>
         </View>
       ) : null}
-
-      {!isGuest ? (
-        <AppBottomNav
-          activeKey="menu"
-          onTabPress={handleBottomTabPress}
-          user={user}
-          usageCount={usageCount}
-        />
-      ) : null}
-    </SafeAreaView>
+    </ScreenShell>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: {
-    flex: 1,
-    backgroundColor: '#f3f4f6',
-  },
   container: {
     flexGrow: 1,
     paddingHorizontal: 14,
@@ -1262,16 +1121,16 @@ const styles = StyleSheet.create({
   },
   card: {
     borderRadius: 16,
-    backgroundColor: '#fff',
+    backgroundColor: COLORS.surface,
     borderWidth: 1,
-    borderColor: '#eceff3',
+    borderColor: COLORS.border,
     padding: 14,
     gap: 12,
   },
   sectionTitle: {
     fontFamily: FONT_BOLD,
     fontSize: 14,
-    color: '#334155',
+    color: COLORS.textBody,
     letterSpacing: 0.5,
   },
   mealTimeRow: {
@@ -1281,25 +1140,25 @@ const styles = StyleSheet.create({
   mealTimeButton: {
     flex: 1,
     borderWidth: 1,
-    borderColor: '#e5e7eb',
+    borderColor: COLORS.divider,
     borderRadius: 14,
     minHeight: 78,
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
-    backgroundColor: '#f8fafc',
+    backgroundColor: COLORS.background,
   },
   mealTimeButtonActive: {
-    borderColor: '#fb923c',
-    backgroundColor: '#fff7ed',
+    borderColor: COLORS.primaryBorderStrong,
+    backgroundColor: COLORS.primarySoft,
   },
   mealTimeText: {
     fontFamily: FONT_MEDIUM,
     fontSize: 13,
-    color: '#6b7280',
+    color: COLORS.textSubtle,
   },
   mealTimeTextActive: {
-    color: '#ea580c',
+    color: COLORS.primaryDark,
   },
   goalList: {
     gap: 8,
@@ -1307,27 +1166,27 @@ const styles = StyleSheet.create({
   goalCard: {
     borderRadius: 14,
     borderWidth: 1,
-    borderColor: '#edf0f3',
+    borderColor: COLORS.border,
     padding: 12,
-    backgroundColor: '#f8fafc',
+    backgroundColor: COLORS.background,
   },
   goalCardActive: {
-    borderColor: '#fdba74',
-    backgroundColor: '#fff7ed',
+    borderColor: COLORS.primaryBorderStrong,
+    backgroundColor: COLORS.primarySoft,
   },
   goalTitle: {
     fontFamily: FONT_BOLD,
     fontSize: 15,
-    color: '#0f172a',
+    color: COLORS.text,
   },
   goalTitleActive: {
-    color: '#c2410c',
+    color: COLORS.primaryDeep,
   },
   goalSubTitle: {
     marginTop: 3,
     fontFamily: FONT_MEDIUM,
     fontSize: 13,
-    color: '#94a3b8',
+    color: COLORS.textPlaceholder,
   },
   calorieHeader: {
     flexDirection: 'row',
@@ -1337,12 +1196,12 @@ const styles = StyleSheet.create({
   calorieCurrentText: {
     fontFamily: FONT_BOLD,
     fontSize: 32,
-    color: '#f97316',
+    color: COLORS.primary,
   },
   calorieCurrentLabel: {
     fontFamily: FONT_MEDIUM,
     fontSize: 15,
-    color: '#94a3b8',
+    color: COLORS.textPlaceholder,
     paddingBottom: 5,
   },
   slider: {
@@ -1358,18 +1217,18 @@ const styles = StyleSheet.create({
   calorieRangeLabel: {
     fontFamily: FONT_MEDIUM,
     fontSize: 12,
-    color: '#94a3b8',
+    color: COLORS.textPlaceholder,
   },
   goalHintText: {
     marginTop: 2,
     fontFamily: FONT_MEDIUM,
     fontSize: 12,
-    color: '#64748b',
+    color: COLORS.textMuted,
   },
   generateButton: {
     minHeight: 48,
     borderRadius: 12,
-    backgroundColor: '#f97316',
+    backgroundColor: COLORS.primary,
     alignItems: 'center',
     justifyContent: 'center',
     flexDirection: 'row',
@@ -1377,7 +1236,7 @@ const styles = StyleSheet.create({
   },
   generateButtonText: {
     fontFamily: FONT_BOLD,
-    color: '#fff',
+    color: COLORS.white,
     fontSize: 16,
   },
   disabledButton: {
@@ -1386,23 +1245,23 @@ const styles = StyleSheet.create({
   resultCard: {
     borderRadius: 16,
     borderWidth: 1,
-    borderColor: '#eceff3',
-    backgroundColor: '#fff',
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.surface,
     overflow: 'hidden',
   },
   resultBackRow: {
     paddingHorizontal: 12,
     paddingTop: 12,
     paddingBottom: 8,
-    backgroundColor: '#fff',
+    backgroundColor: COLORS.surface,
   },
   resultBackButton: {
     alignSelf: 'flex-start',
     minHeight: 34,
     borderRadius: 10,
     borderWidth: 1,
-    borderColor: '#fed7aa',
-    backgroundColor: '#fff7ed',
+    borderColor: COLORS.primaryBorder,
+    backgroundColor: COLORS.primarySoft,
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: 10,
@@ -1411,15 +1270,15 @@ const styles = StyleSheet.create({
   resultBackText: {
     fontFamily: FONT_MEDIUM,
     fontSize: 13,
-    color: '#f97316',
+    color: COLORS.primary,
   },
   resultHeader: {
-    backgroundColor: '#f97316',
+    backgroundColor: COLORS.primary,
     padding: 14,
   },
   resultTitle: {
     fontFamily: FONT_BOLD,
-    color: '#fff',
+    color: COLORS.white,
     fontSize: 22,
     marginBottom: 10,
   },
@@ -1444,13 +1303,13 @@ const styles = StyleSheet.create({
   nutritionValue: {
     marginTop: 4,
     fontFamily: FONT_BOLD,
-    color: '#fff',
+    color: COLORS.white,
     fontSize: 22,
   },
   nutritionValueSmall: {
     marginTop: 6,
     fontFamily: FONT_BOLD,
-    color: '#fff',
+    color: COLORS.white,
     fontSize: 20,
   },
   goalTargetHint: {
@@ -1464,10 +1323,10 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   menuItemWrapper: {
-    backgroundColor: '#fff',
+    backgroundColor: COLORS.surface,
     borderRadius: 14,
     borderWidth: 1,
-    borderColor: '#eceff3',
+    borderColor: COLORS.border,
     overflow: 'hidden',
   },
   menuItemCard: {
@@ -1479,7 +1338,7 @@ const styles = StyleSheet.create({
     width: 86,
     height: 86,
     borderRadius: 10,
-    backgroundColor: '#e5e7eb',
+    backgroundColor: COLORS.divider,
   },
   imageContainer: {
     position: 'relative',
@@ -1493,7 +1352,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 6,
     paddingVertical: 2,
     borderRadius: 6,
-    shadowColor: '#000',
+    shadowColor: COLORS.black,
     shadowOpacity: 0.2,
     shadowOffset: { width: 0, height: 2 },
     shadowRadius: 3,
@@ -1502,7 +1361,7 @@ const styles = StyleSheet.create({
   dishTypeBadgeText: {
     fontFamily: FONT_BOLD,
     fontSize: 9,
-    color: '#fff',
+    color: COLORS.white,
     textTransform: 'uppercase',
   },
   menuItemBody: {
@@ -1511,33 +1370,33 @@ const styles = StyleSheet.create({
   menuItemTitle: {
     fontFamily: FONT_BOLD,
     fontSize: 16,
-    color: '#111827',
+    color: COLORS.text,
   },
   menuItemSub: {
     marginTop: 2,
     fontFamily: FONT_MEDIUM,
     fontSize: 13,
-    color: '#64748b',
+    color: COLORS.textMuted,
   },
   menuItemMeta: {
     marginTop: 4,
     fontFamily: FONT_MEDIUM,
     fontSize: 12,
-    color: '#475569',
+    color: COLORS.textSecondary,
   },
   menuItemDescription: {
     marginTop: 4,
     fontFamily: FONT_REGULAR,
     fontSize: 12,
-    color: '#64748b',
+    color: COLORS.textMuted,
     lineHeight: 18,
   },
   swapButton: {
     marginTop: 8,
     borderRadius: 10,
     borderWidth: 1,
-    borderColor: '#fed7aa',
-    backgroundColor: '#fff7ed',
+    borderColor: COLORS.primaryBorder,
+    backgroundColor: COLORS.primarySoft,
     minHeight: 32,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1546,7 +1405,7 @@ const styles = StyleSheet.create({
   },
   swapButtonText: {
     fontFamily: FONT_BOLD,
-    color: '#f97316',
+    color: COLORS.primary,
     fontSize: 13,
   },
   menuSideMeta: {
@@ -1562,86 +1421,30 @@ const styles = StyleSheet.create({
     width: 32,
     height: 32,
     borderRadius: 8,
-    backgroundColor: '#fff7ed',
+    backgroundColor: COLORS.primarySoft,
     borderWidth: 1,
-    borderColor: '#ffedd5',
+    borderColor: COLORS.primaryTint,
     alignItems: 'center',
     justifyContent: 'center',
   },
   shoppingToggleBtnActive: {
-    backgroundColor: '#f97316',
-    borderColor: '#f97316',
-  },
-  expandedIngredients: {
-    padding: 12,
-    backgroundColor: '#f8fafc',
-    borderTopWidth: 1,
-    borderTopColor: '#e5e7eb',
-  },
-  expandedHeaderRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 8,
-  },
-  expandedTitle: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#334155',
-  },
-  miniCookNowBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: '#10b981',
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 8,
-  },
-  miniCookNowBtnText: {
-    color: '#fff',
-    fontSize: 12,
-    fontWeight: '800',
-  },
-  ingredientRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 5,
-  },
-  ingCheckbox: {
-    marginRight: 8,
-  },
-  ingName: {
-    flex: 1,
-    fontSize: 13,
-    color: '#475569',
-  },
-  ingNameChecked: {
-    textDecorationLine: 'line-through',
-    color: '#94a3b8',
-  },
-  ingAddBtn: {
-    padding: 4,
-  },
-  emptyIngredientsText: {
-    fontSize: 12,
-    color: '#94a3b8',
-    fontStyle: 'italic',
+    backgroundColor: COLORS.primary,
+    borderColor: COLORS.primary,
   },
   calorieChip: {
     borderRadius: 999,
-    backgroundColor: '#111827',
+    backgroundColor: COLORS.text,
     paddingHorizontal: 8,
     paddingVertical: 4,
   },
   calorieChipText: {
     fontFamily: FONT_MEDIUM,
-    color: '#fff',
+    color: COLORS.white,
     fontSize: 11,
   },
   actionRow: {
     borderTopWidth: 1,
-    borderTopColor: '#f1f5f9',
+    borderTopColor: COLORS.borderSubtle,
     paddingHorizontal: 12,
     paddingVertical: 12,
     flexDirection: 'row',
@@ -1651,7 +1454,7 @@ const styles = StyleSheet.create({
     flex: 1,
     minHeight: 46,
     borderRadius: 12,
-    backgroundColor: '#16a34a',
+    backgroundColor: COLORS.successStrong,
     alignItems: 'center',
     justifyContent: 'center',
     flexDirection: 'row',
@@ -1659,7 +1462,7 @@ const styles = StyleSheet.create({
   },
   saveButtonText: {
     fontFamily: FONT_BOLD,
-    color: '#fff',
+    color: COLORS.white,
     fontSize: 16,
   },
   rebuildButton: {
@@ -1667,16 +1470,16 @@ const styles = StyleSheet.create({
     minHeight: 46,
     borderRadius: 12,
     borderWidth: 1.5,
-    borderColor: '#fdba74',
+    borderColor: COLORS.primaryBorderStrong,
     alignItems: 'center',
     justifyContent: 'center',
     flexDirection: 'row',
     gap: 7,
-    backgroundColor: '#fff',
+    backgroundColor: COLORS.surface,
   },
   rebuildButtonText: {
     fontFamily: FONT_BOLD,
-    color: '#f97316',
+    color: COLORS.primary,
     fontSize: 16,
   },
   toastOverlay: {
@@ -1689,93 +1492,30 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     paddingHorizontal: 18,
     paddingVertical: 15,
-    backgroundColor: '#f0fdf4',
+    backgroundColor: COLORS.successTint,
     borderWidth: 1,
-    borderColor: '#bbf7d0',
+    borderColor: COLORS.successBorderStrong,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    shadowColor: '#000',
+    shadowColor: COLORS.black,
     shadowOpacity: 0.14,
     shadowOffset: { width: 0, height: 6 },
     shadowRadius: 14,
     elevation: 8,
   },
   toastCardError: {
-    backgroundColor: '#fef2f2',
-    borderColor: '#fecaca',
+    backgroundColor: COLORS.dangerSoft,
+    borderColor: COLORS.dangerBorder,
   },
   toastText: {
     flex: 1,
     fontFamily: FONT_BOLD,
-    color: '#14532d',
+    color: COLORS.successTextDeep,
     fontSize: 16,
     lineHeight: 22,
   },
   toastTextError: {
-    color: '#7f1d1d',
-  },
-  menuBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(17, 24, 39, 0.25)',
-    justifyContent: 'flex-start',
-  },
-  menuPopup: {
-    marginTop: 80,
-    marginRight: 14,
-    alignSelf: 'flex-end',
-    width: 260,
-    borderRadius: 14,
-    backgroundColor: '#ffffff',
-    borderWidth: 1,
-    borderColor: '#e5e7eb',
-    shadowColor: '#111827',
-    shadowOpacity: 0.15,
-    shadowOffset: { width: 0, height: 10 },
-    shadowRadius: 18,
-    elevation: 10,
-    overflow: 'hidden',
-  },
-  menuHeader: {
-    backgroundColor: '#fff7ed',
-    borderBottomWidth: 1,
-    borderBottomColor: '#fed7aa',
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-  },
-  menuName: {
-    fontSize: 16,
-    fontWeight: '700',
-    color: '#111827',
-  },
-  menuEmail: {
-    marginTop: 2,
-    fontSize: 13,
-    color: '#6b7280',
-  },
-  menuRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-  },
-  menuIconWrap: {
-    width: 30,
-    height: 30,
-    borderRadius: 8,
-    backgroundColor: '#f3f4f6',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  menuText: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: '#374151',
-  },
-  menuTextDanger: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: '#ef4444',
+    color: COLORS.dangerTextDeep,
   },
 });

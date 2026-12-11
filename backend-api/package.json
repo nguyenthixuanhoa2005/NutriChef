@@ -9,6 +9,7 @@
     "postinstall": "prisma generate",
     "prisma:generate": "prisma generate",
     "backfill:recipe-ingredient-map": "node scripts/backfill-recipe-ingredient-map.js",
+    "seed:expand": "node prisma/seed_expand_data.js",
     "test": "jest"
   },
   "keywords": [],

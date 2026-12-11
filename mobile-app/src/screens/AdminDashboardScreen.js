@@ -1,51 +1,43 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  ActivityIndicator,
   Alert,
+  Dimensions,
+  Pressable,
   ScrollView,
   StyleSheet,
   Text,
   View,
-  Pressable,
-  Dimensions,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
-import { AppBottomNav, AppHeader, AppAccountMenu } from '../components/AppChrome';
 import { authRequest } from '../services/client';
+import {
+  AppCard,
+  COLORS,
+  LoadingState,
+  PageHeader,
+  ScreenShell,
+  StatCard,
+  withAlpha,
+} from '../root';
 
 const { width } = Dimensions.get('window');
-
-// StatCard mới: Sang trọng, sạch sẽ, không có thanh progress gây nhiễu
-const StatCard = ({ title, value, icon, color }) => (
-  <View style={styles.statCard}>
-    <View style={[styles.statIconBox, { backgroundColor: color + '15' }]}>
-      <Feather name={icon} size={22} color={color} />
-    </View>
-    <View style={styles.statContent}>
-      <Text style={styles.statLabel}>{title}</Text>
-      <Text style={styles.statValue}>{value}</Text>
-    </View>
-  </View>
-);
+const CARD_HALF_WIDTH = (width - 52) / 2;
 
 const ManagementCard = ({ title, subtitle, icon, color, onPress, badge }) => (
-  <Pressable 
-    style={({ pressed }) => [styles.mgmtCard, pressed && styles.pressed]} 
-    onPress={onPress}
-  >
-    <View style={[styles.mgmtCardIcon, { backgroundColor: color + '15' }]}>
+  <AppCard onPress={onPress} style={styles.mgmtCard}>
+    <View style={[styles.mgmtCardIcon, { backgroundColor: withAlpha(color, '15') }]}>
       <Feather name={icon} size={24} color={color} />
-      {badge > 0 && (
+      {badge > 0 ? (
         <View style={styles.badge}>
           <Text style={styles.badgeText}>{badge > 99 ? '99+' : badge}</Text>
         </View>
-      )}
+      ) : null}
     </View>
     <Text style={styles.mgmtCardTitle}>{title}</Text>
     <Text style={styles.mgmtCardSub} numberOfLines={1}>{subtitle}</Text>
-  </Pressable>
+  </AppCard>
 );
+
 export default function AdminDashboardScreen({
   user,
   onLogout,
@@ -57,7 +49,6 @@ export default function AdminDashboardScreen({
   const [stats, setStats] = useState(null);
   const [recentActivities, setRecentActivities] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [menuOpen, setMenuOpen] = useState(false);
 
   const fetchStats = useCallback(async () => {
     try {
@@ -76,206 +67,157 @@ export default function AdminDashboardScreen({
     fetchStats();
   }, [fetchStats]);
 
-  if (loading) {
-    return (
-      <SafeAreaView style={styles.screen}>
-        <AppHeader isGuest={false} user={user} />
-        <View style={styles.loadingWrap}>
-          <ActivityIndicator size="small" color="#6366f1" />
-          <Text style={styles.loadingText}>Đang tải dữ liệu...</Text>
-        </View>
-        <AppBottomNav role="admin" activeKey="overview" />
-      </SafeAreaView>
-    );
-  }
+  const navHandlers = {
+    overview: fetchStats,
+    ingredients: onNavigateIngredients,
+    recipes: onNavigateRecipeReview,
+    users: onNavigateUsers,
+    transactions: onNavigateTransactions,
+    profile: onLogout,
+  };
 
   return (
-    <SafeAreaView style={styles.screen} edges={['top', 'bottom']}>
-      <AppHeader 
-        isGuest={false} 
-        onAccountPress={() => setMenuOpen(true)} 
-        user={user} 
-      />
+    <ScreenShell
+      role="admin"
+      activeKey="overview"
+      isGuest={false}
+      user={user}
+      onLogout={onLogout}
+      navHandlers={navHandlers}
+    >
+      {loading ? (
+        <LoadingState color={COLORS.admin} />
+      ) : (
+        <ScrollView
+          style={styles.mainContainer}
+          showsVerticalScrollIndicator={false}
+          contentContainerStyle={styles.scrollContent}
+        >
+          <PageHeader
+            title="Bảng quản trị"
+            subtitle="Chào mừng trở lại, Admin"
+            rightIcon="refresh-cw"
+            rightIconColor={COLORS.admin}
+            onRightPress={fetchStats}
+            titleStyle={styles.mainTitle}
+            style={styles.pageHeader}
+          />
 
-      <AppAccountMenu 
-        visible={menuOpen}
-        onClose={() => setMenuOpen(false)}
-        user={user}
-        onLogout={onLogout}
-      />
-      
-      <ScrollView 
-        style={styles.mainContainer} 
-        showsVerticalScrollIndicator={false}
-        contentContainerStyle={styles.scrollContent}
-      >
-        <View style={styles.pageHeader}>
-          <View>
-            <Text style={styles.mainTitle}>Bảng quản trị</Text>
-            <Text style={styles.welcomeMsg}>Chào mừng trở lại, Admin</Text>
+          <View style={styles.statsGrid}>
+            <StatCard
+              title="Người dùng"
+              value={stats?.totalUsers || 0}
+              icon="users"
+              color={COLORS.admin}
+              style={styles.gridHalfCard}
+            />
+            <StatCard
+              title="Công thức"
+              value={stats?.totalRecipes || 0}
+              icon="book-open"
+              color={COLORS.success}
+              style={styles.gridHalfCard}
+            />
+            <StatCard
+              title="Chờ duyệt"
+              value={stats?.pendingSubmissions || 0}
+              icon="clock"
+              color={COLORS.warning}
+              style={styles.gridHalfCard}
+            />
+            <StatCard
+              title="Nguyên liệu"
+              value={stats?.totalIngredients || 0}
+              icon="package"
+              color={COLORS.dangerRose}
+              style={styles.gridHalfCard}
+            />
           </View>
-          <Pressable style={styles.refreshIcon} onPress={fetchStats}>
-            <Feather name="refresh-cw" size={18} color="#6366f1" />
-          </Pressable>
-        </View>
 
-        {/* THỐNG KÊ NHANH */}
-        <View style={styles.statsGrid}>
-          <StatCard 
-            title="Người dùng" 
-            value={stats?.totalUsers || 0} 
-            icon="users" 
-            color="#6366f1" 
-          />
-          <StatCard 
-            title="Công thức" 
-            value={stats?.totalRecipes || 0} 
-            icon="book-open" 
-            color="#10b981" 
-          />
-          <StatCard 
-            title="Chờ duyệt" 
-            value={stats?.pendingSubmissions || 0} 
-            icon="clock" 
-            color="#f59e0b" 
-          />
-          <StatCard 
-            title="Nguyên liệu" 
-            value={stats?.totalIngredients || 0} 
-            icon="package" 
-            color="#f43f5e" 
-          />
-        </View>
+          <Text style={styles.groupLabel}>QUẢN LÝ HỆ THỐNG</Text>
+          <View style={styles.mgmtGrid}>
+            <ManagementCard
+              title="Kho nguyên liệu"
+              subtitle="Cập nhật danh mục"
+              icon="layers"
+              color={COLORS.admin}
+              onPress={onNavigateIngredients}
+            />
+            <ManagementCard
+              title="Duyệt món ăn"
+              subtitle={`${stats?.pendingSubmissions || 0} yêu cầu`}
+              icon="check-circle"
+              color={COLORS.success}
+              badge={stats?.pendingSubmissions}
+              onPress={onNavigateRecipeReview}
+            />
+            <ManagementCard
+              title="Người dùng"
+              subtitle="Quản lý thành viên"
+              icon="user-check"
+              color={COLORS.warning}
+              onPress={onNavigateUsers || (() => Alert.alert('Thông báo', 'Tính năng đang được phát triển'))}
+            />
+            <ManagementCard
+              title="Báo cáo"
+              subtitle="Phân tích dữ liệu"
+              icon="pie-chart"
+              color={COLORS.dangerRose}
+              onPress={() => Alert.alert('Thông báo', 'Tính năng đang được phát triển')}
+            />
+          </View>
 
-        <Text style={styles.groupLabel}>QUẢN LÝ HỆ THỐNG</Text>
-        <View style={styles.mgmtGrid}>
-          <ManagementCard 
-            title="Kho nguyên liệu" 
-            subtitle="Cập nhật danh mục"
-            icon="layers" 
-            color="#6366f1" 
-            onPress={onNavigateIngredients}
-          />
-          <ManagementCard 
-            title="Duyệt món ăn" 
-            subtitle={`${stats?.pendingSubmissions || 0} yêu cầu`}
-            icon="check-circle" 
-            color="#10b981" 
-            badge={stats?.pendingSubmissions}
-            onPress={onNavigateRecipeReview}
-          />
-          <ManagementCard 
-            title="Người dùng" 
-            subtitle="Quản lý thành viên"
-            icon="user-check" 
-            color="#f59e0b" 
-            onPress={onNavigateUsers || (() => Alert.alert('Thông báo', 'Tính năng đang được phát triển'))}
-          />
-          <ManagementCard 
-            title="Báo cáo" 
-            subtitle="Phân tích dữ liệu"
-            icon="pie-chart" 
-            color="#f43f5e" 
-            onPress={() => Alert.alert('Thông báo', 'Tính năng đang được phát triển')}
-          />
-        </View>
+          <View style={styles.feedHeader}>
+            <Text style={styles.groupLabel}>CÔNG THỨC MỚI NHẤT</Text>
+            <Pressable onPress={onNavigateRecipeReview}>
+              <Text style={styles.textLink}>Xem tất cả</Text>
+            </Pressable>
+          </View>
 
-        <View style={styles.feedHeader}>
-          <Text style={styles.groupLabel}>CÔNG THỨC MỚI NHẤT</Text>
-          <Pressable onPress={onNavigateRecipeReview}>
-            <Text style={styles.textLink}>Xem tất cả</Text>
-          </Pressable>
-        </View>
-
-        <View style={styles.feedContainer}>
-          {recentActivities.length === 0 ? (
-            <Text style={styles.emptyText}>Không có hoạt động mới.</Text>
-          ) : (
-            recentActivities.map((item, index) => (
-              <View key={index} style={[styles.feedItem, index === recentActivities.length - 1 && styles.noBorder]}>
-                <View style={styles.activityIconBox}>
-                  <MaterialCommunityIcons name="chef-hat" size={20} color="#64748b" />
+          <AppCard padded={false} style={styles.feedContainer}>
+            {recentActivities.length === 0 ? (
+              <Text style={styles.emptyText}>Không có hoạt động mới.</Text>
+            ) : (
+              recentActivities.map((item, index) => (
+                <View
+                  key={index}
+                  style={[styles.feedItem, index === recentActivities.length - 1 && styles.noBorder]}
+                >
+                  <View style={styles.activityIconBox}>
+                    <MaterialCommunityIcons name="chef-hat" size={20} color={COLORS.textMuted} />
+                  </View>
+                  <View style={styles.activityContent}>
+                    <Text style={styles.activityTitle} numberOfLines={1}>{item.title}</Text>
+                    <Text style={styles.activityMeta}>
+                      Bởi {item.author_name} • {new Date(item.created_at).toLocaleDateString('vi-VN')}
+                    </Text>
+                  </View>
                 </View>
-                <View style={styles.activityContent}>
-                  <Text style={styles.activityTitle} numberOfLines={1}>{item.title}</Text>
-                  <Text style={styles.activityMeta}>
-                    Bởi {item.author_name} • {new Date(item.created_at).toLocaleDateString('vi-VN')}
-                  </Text>
-                </View>
-              </View>
-            ))
-          )}
-        </View>
+              ))
+            )}
+          </AppCard>
 
-        <View style={{ height: 40 }} />
-      </ScrollView>
-
-      <AppBottomNav 
-        role="admin" 
-        activeKey="overview" 
-        onTabPress={(key) => {
-          if (key === 'overview') fetchStats();
-          if (key === 'ingredients') onNavigateIngredients();
-          if (key === 'recipes') onNavigateRecipeReview();
-          if (key === 'users') onNavigateUsers();
-          if (key === 'transactions') onNavigateTransactions();
-          if (key === 'profile') onLogout();
-        }}
-      />
-    </SafeAreaView>
+          <View style={{ height: 40 }} />
+        </ScrollView>
+      )}
+    </ScreenShell>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: {
-    flex: 1,
-    backgroundColor: '#f8fafc',
-  },
-  mainContainer: {
-    flex: 1,
-  },
+  mainContainer: { flex: 1 },
   scrollContent: {
     paddingHorizontal: 20,
     paddingTop: 16,
   },
-  loadingWrap: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 12,
-  },
-  loadingText: {
-    color: '#94a3b8',
-    fontSize: 14,
-    fontWeight: '500',
-  },
   pageHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
     marginBottom: 24,
   },
   mainTitle: {
     fontSize: 28,
     fontWeight: '900',
-    color: '#1e293b',
+    color: COLORS.textHeading,
     letterSpacing: -0.5,
-  },
-  welcomeMsg: {
-    fontSize: 14,
-    color: '#64748b',
-    fontWeight: '500',
-    marginTop: 2,
-  },
-  refreshIcon: {
-    width: 44,
-    height: 44,
-    borderRadius: 12,
-    backgroundColor: '#fff',
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: '#e2e8f0',
   },
   statsGrid: {
     flexDirection: 'row',
@@ -284,47 +226,13 @@ const styles = StyleSheet.create({
     gap: 12,
     marginBottom: 24,
   },
-  statCard: {
-    width: (width - 52) / 2,
-    backgroundColor: '#fff',
-    borderRadius: 20,
-    padding: 14,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    shadowColor: '#000',
-    shadowOpacity: 0.02,
-    shadowOffset: { width: 0, height: 10 },
-    shadowRadius: 20,
-    elevation: 2,
-    borderWidth: 1,
-    borderColor: '#f1f5f9',
-  },
-  statIconBox: {
-    width: 40,
-    height: 40,
-    borderRadius: 14,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  statContent: {
-    flex: 1,
-  },
-  statLabel: {
-    fontSize: 11,
-    color: '#64748b',
-    fontWeight: '600',
-  },
-  statValue: {
-    fontSize: 18,
-    fontWeight: '800',
-    color: '#0f172a',
-    marginTop: 1,
+  gridHalfCard: {
+    width: CARD_HALF_WIDTH,
   },
   groupLabel: {
     fontSize: 12,
     fontWeight: '800',
-    color: '#94a3b8',
+    color: COLORS.textPlaceholder,
     marginBottom: 16,
     letterSpacing: 1.2,
     paddingLeft: 4,
@@ -337,18 +245,10 @@ const styles = StyleSheet.create({
     marginBottom: 30,
   },
   mgmtCard: {
-    width: (width - 52) / 2,
-    backgroundColor: '#fff',
+    width: CARD_HALF_WIDTH,
     borderRadius: 24,
-    padding: 16,
     alignItems: 'center',
-    borderWidth: 1,
-    borderColor: '#f1f5f9',
-    shadowColor: '#000',
-    shadowOpacity: 0.03,
-    shadowOffset: { width: 0, height: 12 },
-    shadowRadius: 24,
-    elevation: 3,
+    borderColor: COLORS.borderSubtle,
   },
   mgmtCardIcon: {
     width: 56,
@@ -362,12 +262,12 @@ const styles = StyleSheet.create({
   mgmtCardTitle: {
     fontSize: 15,
     fontWeight: '700',
-    color: '#1e293b',
+    color: COLORS.textHeading,
     textAlign: 'center',
   },
   mgmtCardSub: {
     fontSize: 11,
-    color: '#94a3b8',
+    color: COLORS.textPlaceholder,
     marginTop: 4,
     textAlign: 'center',
   },
@@ -375,7 +275,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: -4,
     right: -4,
-    backgroundColor: '#f43f5e',
+    backgroundColor: COLORS.dangerRose,
     borderRadius: 10,
     minWidth: 20,
     height: 20,
@@ -383,16 +283,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 2,
-    borderColor: '#fff',
+    borderColor: COLORS.white,
   },
   badgeText: {
-    color: '#fff',
+    color: COLORS.white,
     fontSize: 10,
     fontWeight: '800',
-  },
-  pressed: {
-    transform: [{ scale: 0.98 }],
-    backgroundColor: '#f8fafc',
   },
   feedHeader: {
     flexDirection: 'row',
@@ -401,23 +297,21 @@ const styles = StyleSheet.create({
   },
   textLink: {
     fontSize: 13,
-    color: '#6366f1',
+    color: COLORS.admin,
     fontWeight: '700',
     marginBottom: 16,
   },
   feedContainer: {
-    backgroundColor: '#fff',
     borderRadius: 24,
     paddingHorizontal: 20,
-    borderWidth: 1,
-    borderColor: '#f1f5f9',
+    borderColor: COLORS.borderSubtle,
   },
   feedItem: {
     flexDirection: 'row',
     alignItems: 'center',
     paddingVertical: 18,
     borderBottomWidth: 1,
-    borderBottomColor: '#f1f5f9',
+    borderBottomColor: COLORS.borderSubtle,
   },
   noBorder: {
     borderBottomWidth: 0,
@@ -426,27 +320,25 @@ const styles = StyleSheet.create({
     width: 36,
     height: 36,
     borderRadius: 10,
-    backgroundColor: '#f8fafc',
+    backgroundColor: COLORS.background,
     alignItems: 'center',
     justifyContent: 'center',
     marginRight: 14,
   },
-  activityContent: {
-    flex: 1,
-  },
+  activityContent: { flex: 1 },
   activityTitle: {
     fontSize: 15,
     fontWeight: '700',
-    color: '#334155',
+    color: COLORS.textBody,
   },
   activityMeta: {
     fontSize: 12,
-    color: '#94a3b8',
+    color: COLORS.textPlaceholder,
     marginTop: 4,
   },
   emptyText: {
     textAlign: 'center',
-    color: '#94a3b8',
+    color: COLORS.textPlaceholder,
     paddingVertical: 40,
     fontSize: 14,
   },

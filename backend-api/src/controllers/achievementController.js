@@ -18,10 +18,10 @@ const getAchievements = async (req, res) => {
         });
     } catch (error) {
         console.error('❌ Lỗi API achievements:', error.message);
-        // Trả về JSON lỗi thay vì để errorHandler xử lý (để tránh rủi ro trả về HTML)
+        // Trả về JSON thân thiện, không lộ chi tiết hệ thống
         return res.status(500).json({
             status: 'error',
-            message: 'Không thể lấy danh sách thành tựu: ' + error.message
+            message: 'Không thể tải danh sách thành tựu lúc này. Vui lòng thử lại sau.'
         });
     }
 };

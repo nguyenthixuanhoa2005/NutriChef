@@ -1,3 +1,5 @@
+'use strict';
+
 const AppError = require('./AppError');
 
 const errorHandler = (error, req, res, next) => {
@@ -7,18 +9,23 @@ const errorHandler = (error, req, res, next) => {
 
     const isKnownError = error instanceof AppError || Boolean(error?.isOperational);
     const statusCode = Number(error?.statusCode) || 500;
-    const message = error?.message || 'Lỗi server';
 
-    if (!isKnownError) {
-        console.error('❌ Unhandled error:', error);
+    if (!isKnownError || statusCode >= 500) {
+        console.error('❌ Server error:', error);
     }
+
+    // Không trả message kỹ thuật / chi tiết nội bộ cho lỗi hệ thống >= 500
+    const message =
+        isKnownError && statusCode < 500 && error?.message
+            ? error.message
+            : 'Hệ thống đang bận, vui lòng thử lại sau.';
 
     const payload = {
         status: 'error',
         message,
     };
 
-    if (error?.details) {
+    if (isKnownError && statusCode < 500 && error?.details) {
         payload.details = error.details;
     }
 

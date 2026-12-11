@@ -100,7 +100,7 @@ const register = async (req, res) => {
             throw new AppError('Email này đã được đăng ký. Vui lòng dùng email khác.', 400);
         }
         console.error('❌ Lỗi đăng ký:', error);
-        throw new AppError(error.message || 'Có lỗi xảy ra khi đăng ký tài khoản', 500);
+        throw new AppError('Không thể đăng ký tài khoản lúc này. Vui lòng thử lại sau.', 500);
     }
 };
 

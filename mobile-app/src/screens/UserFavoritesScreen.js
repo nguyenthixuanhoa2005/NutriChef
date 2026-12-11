@@ -3,8 +3,6 @@ import {
   ActivityIndicator,
   Alert,
   Image,
-  Modal,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -12,30 +10,28 @@ import {
   View,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { SafeAreaView } from 'react-native-safe-area-context';
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
-import { AppBottomNav, AppHeader, AppAccountMenu } from '../components/AppChrome';
 import { authRequest, request } from '../services/client';
+import { getFriendlyErrorMessage } from '../utils/errorMessages';
+import {
+  AppCard,
+  COLORS,
+  EmptyState,
+  IngredientPrepList,
+  LoadingState,
+  ScreenShell,
+  THEME,
+} from '../root';
 
-// Helpers for storage keys
 const getShoppingListKey = (userId) => `nutrichef_shopping_list_${userId || 'guest'}`;
 const getPrepListKey = (userId) => `nutrichef_prep_status_${userId || 'guest'}`;
 
 const FALLBACK_IMAGE =
-  'https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?auto=format&fit=crop&w=1200&q=80';
-
-const FONT_BOLD = Platform.select({
-  ios: 'AvenirNext-DemiBold',
-  android: 'sans-serif-condensed',
-  default: 'system-ui',
-});
+  'https://res.cloudinary.com/dv1cw8gbs/image/upload/v1796950737/app-goi-y/recipes/seed_restaurantFallback.jpg';
 
 const formatDate = (value) => {
   const date = value ? new Date(value) : null;
-  if (!date || Number.isNaN(date.getTime())) {
-    return '--';
-  }
-
+  if (!date || Number.isNaN(date.getTime())) return '--';
   return new Intl.DateTimeFormat('vi-VN', {
     day: '2-digit',
     month: '2-digit',
@@ -63,7 +59,7 @@ const parseIngredientList = (json) => {
   try {
     const parsed = typeof json === 'string' ? JSON.parse(json) : json;
     return Array.isArray(parsed) ? parsed : [];
-  } catch (e) {
+  } catch {
     return [];
   }
 };
@@ -91,40 +87,31 @@ export default function UserFavoritesScreen({
   const [expandedMealSetId, setExpandedMealSetId] = useState(null);
   const [mealSetRecipesMap, setMealSetRecipesMap] = useState({});
   const [mealSetLoadingMap, setMealSetLoadingMap] = useState({});
-  const [menuOpen, setMenuOpen] = useState(false);
 
-  // New state for ingredient expansion
   const [expandedRecipeId, setExpandedRecipeId] = useState(null);
-  const [localIngredientStatus, setLocalIngredientStatus] = useState({}); // { [recipeId]: { [ingName]: boolean } }
+  const [localIngredientStatus, setLocalIngredientStatus] = useState({});
   const [fetchingRecipeId, setFetchingRecipeId] = useState(null);
-  const [shoppingList, setShoppingList] = useState([]); // Persistent shopping list for sync
-
-  const displayEmail = useMemo(() => user?.email || 'user@nutrichef.app', [user]);
+  const [shoppingList, setShoppingList] = useState([]);
 
   const fetchRecipeDetailIfMissing = async (recipe, type = 'direct') => {
-    // Check if we already have ingredients
     const existingIngredients = parseIngredientList(recipe.ingredients_json);
-    if (existingIngredients.length > 0) {
-      return recipe;
-    }
+    if (existingIngredients.length > 0) return recipe;
 
     try {
       setFetchingRecipeId(recipe.recipe_id);
       const data = await request(`/api/recipes/${recipe.recipe_id}`);
       const detail = data?.recipe;
-      
+
       if (detail) {
-        // Update the local state with the full detail
         if (type === 'direct') {
-          setFavoriteRecipes(current => 
-            current.map(r => r.recipe_id === recipe.recipe_id ? { ...r, ...detail } : r)
+          setFavoriteRecipes((current) =>
+            current.map((r) => (r.recipe_id === recipe.recipe_id ? { ...r, ...detail } : r))
           );
         } else {
-          // It's inside a meal set
-          setMealSetRecipesMap(current => {
+          setMealSetRecipesMap((current) => {
             const nextMap = { ...current };
-            Object.keys(nextMap).forEach(msId => {
-              nextMap[msId] = nextMap[msId].map(r => 
+            Object.keys(nextMap).forEach((msId) => {
+              nextMap[msId] = nextMap[msId].map((r) =>
                 r.recipe_id === recipe.recipe_id ? { ...r, ...detail } : r
               );
             });
@@ -146,8 +133,6 @@ export default function UserFavoritesScreen({
       setExpandedRecipeId(null);
       return;
     }
-
-    // Attempt to fetch if data is missing
     await fetchRecipeDetailIfMissing(recipe, type);
     setExpandedRecipeId(contextId);
   };
@@ -181,11 +166,8 @@ export default function UserFavoritesScreen({
 
   const loadPrepStatus = useCallback(async () => {
     try {
-      const storageKey = getPrepListKey(user?.userId);
-      const saved = await AsyncStorage.getItem(storageKey);
-      if (saved) {
-        setLocalIngredientStatus(JSON.parse(saved));
-      }
+      const saved = await AsyncStorage.getItem(getPrepListKey(user?.userId));
+      if (saved) setLocalIngredientStatus(JSON.parse(saved));
     } catch (e) {
       console.error('Failed to load prep status', e);
     }
@@ -193,8 +175,7 @@ export default function UserFavoritesScreen({
 
   const savePrepStatus = async (newStatus) => {
     try {
-      const storageKey = getPrepListKey(user?.userId);
-      await AsyncStorage.setItem(storageKey, JSON.stringify(newStatus));
+      await AsyncStorage.setItem(getPrepListKey(user?.userId), JSON.stringify(newStatus));
     } catch (e) {
       console.error('Failed to save prep status', e);
     }
@@ -202,11 +183,8 @@ export default function UserFavoritesScreen({
 
   const loadShoppingListForSync = useCallback(async () => {
     try {
-      const storageKey = getShoppingListKey(user?.userId);
-      const saved = await AsyncStorage.getItem(storageKey);
-      if (saved) {
-        setShoppingList(JSON.parse(saved));
-      }
+      const saved = await AsyncStorage.getItem(getShoppingListKey(user?.userId));
+      if (saved) setShoppingList(JSON.parse(saved));
     } catch (e) {
       console.error('Failed to load shopping list for sync', e);
     }
@@ -218,40 +196,24 @@ export default function UserFavoritesScreen({
     loadPrepStatus();
   }, [loadFavorites, loadShoppingListForSync, loadPrepStatus]);
 
-  const recipeCountText = useMemo(() => {
-    return `${favoriteRecipes.length} công thức`;
-  }, [favoriteRecipes.length]);
-
-  const mealSetCountText = useMemo(() => {
-    return `${favoriteMealSets.length} mâm cơm`;
-  }, [favoriteMealSets.length]);
-
-  const handleBottomTabPress = (tabKey) => {
-    if (tabKey === 'home') onNavigateHome?.();
-    else if (tabKey === 'suggest') onNavigateSuggest?.();
-    else if (tabKey === 'menu') onNavigateMeal?.();
-    else if (tabKey === 'recipes') onNavigateRecipeSubmission?.();
-    else if (tabKey === 'upgrade') onNavigateUpgrade?.();
-    else if (tabKey === 'shopping') onNavigateShopping?.();
-    else if (tabKey === 'favorites') { /* current */ }
-  };
+  const recipeCountText = useMemo(() => `${favoriteRecipes.length} công thức`, [favoriteRecipes.length]);
+  const mealSetCountText = useMemo(() => `${favoriteMealSets.length} mâm cơm`, [favoriteMealSets.length]);
 
   const addToShoppingList = async (ingredientName, recipeTitle, qty, unit) => {
     try {
       const storageKey = getShoppingListKey(user?.userId);
       const saved = await AsyncStorage.getItem(storageKey);
-      let list = saved ? JSON.parse(saved) : [];
-      
-      const newItem = {
+      const list = saved ? JSON.parse(saved) : [];
+
+      list.push({
         id: Date.now().toString() + Math.random().toString(36).substr(2, 5),
         name: ingredientName,
-        recipeTitle: recipeTitle,
-        qty: qty,
-        unit: unit,
+        recipeTitle,
+        qty,
+        unit,
         checked: false,
-      };
+      });
 
-      list.push(newItem);
       await AsyncStorage.setItem(storageKey, JSON.stringify(list));
       Alert.alert('Thành công', `Đã thêm "${ingredientName}" vào giỏ hàng.`);
     } catch (e) {
@@ -262,128 +224,40 @@ export default function UserFavoritesScreen({
   const toggleLocalIngredient = (recipeId, ingName) => {
     setLocalIngredientStatus((prev) => {
       const recipeStatus = prev[recipeId] || {};
-      const isChecked = recipeStatus[ingName] || false;
-      
-      const newStatus = {
+      const nextStatus = {
         ...prev,
         [recipeId]: {
           ...recipeStatus,
-          [ingName]: !isChecked,
+          [ingName]: !(recipeStatus[ingName] || false),
         },
       };
-      savePrepStatus(newStatus);
-      return newStatus;
+      savePrepStatus(nextStatus);
+      return nextStatus;
     });
   };
 
-  const renderRecipeIngredients = (recipe) => {
-    const rawIngredients = typeof recipe.ingredients_json === 'string'
-      ? JSON.parse(recipe.ingredients_json)
-      : (recipe.ingredients_json || []);
-    
-    if (rawIngredients.length === 0) {
-      return (
-        <View style={styles.expandedIngredients}>
-          <Text style={styles.emptyIngredientsText}>Không có dữ liệu nguyên liệu.</Text>
-        </View>
-      );
-    }
-
-    const statusMap = localIngredientStatus[recipe.recipe_id] || {};
-    
-    const sorted = [...rawIngredients].sort((a, b) => {
-      const aChecked = statusMap[a.name] || shoppingList.some(c => c.name.toLowerCase() === a.name.toLowerCase() && c.checked);
-      const bChecked = statusMap[b.name] || shoppingList.some(c => c.name.toLowerCase() === b.name.toLowerCase() && c.checked);
-      if (aChecked === bChecked) return 0;
-      return aChecked ? 1 : -1;
-    });
-
-    const allReady = rawIngredients.every(ing => {
-      const isBought = shoppingList.some(cartItem => 
-        cartItem.name.toLowerCase() === ing.name.toLowerCase() && 
-        cartItem.checked
-      );
-      return statusMap[ing.name] || isBought;
-    });
-
-    return (
-      <View style={styles.expandedIngredients}>
-        <View style={styles.expandedHeaderRow}>
-          <Text style={styles.expandedTitle}>Nguyên liệu cần thiết:</Text>
-          {allReady && (
-            <Pressable 
-              onPress={() => onOpenRecipeDetail?.(recipe.recipe_id, { autoStartCooking: true })} 
-              style={styles.miniCookNowBtn}
-            >
-              <MaterialCommunityIcons name="fire" size={14} color="#fff" />
-              <Text style={styles.miniCookNowBtnText}>Nấu ngay</Text>
-            </Pressable>
-          )}
-        </View>
-        {sorted.map((ing, idx) => {
-          const isBought = shoppingList.some(cartItem => 
-            cartItem.name.toLowerCase() === ing.name.toLowerCase() && 
-            cartItem.checked
-          );
-          const isChecked = statusMap[ing.name] || isBought;
-          
-          return (
-            <Pressable 
-              key={`${ing.name}-${idx}`} 
-              style={styles.ingredientRow}
-              onPress={() => toggleLocalIngredient(recipe.recipe_id, ing.name)}
-            >
-              <View style={styles.ingCheckbox}>
-                <MaterialCommunityIcons 
-                  name={isChecked ? 'checkbox-marked' : 'checkbox-blank-outline'} 
-                  size={20} 
-                  color={isChecked ? '#94a3b8' : '#f97316'} 
-                />
-              </View>
-              
-              <Text style={[styles.ingName, isChecked && styles.ingNameChecked]}>
-                {ing.name}{ing.qty ? ` (${ing.qty} ${ing.unit || ''})` : ''}
-              </Text>
-
-              {!isChecked && (
-                <Pressable 
-                  onPress={(e) => {
-                    e.stopPropagation();
-                    addToShoppingList(ing.name, recipe.title, ing.qty, ing.unit);
-                  }}
-                  style={styles.ingAddBtn}
-                  hitSlop={8}
-                >
-                  <Feather name="plus-circle" size={18} color="#f97316" />
-                </Pressable>
-              )}
-            </Pressable>
-          );
-        })}
-      </View>
-    );
-  };
+  const renderRecipeIngredients = (recipe) => (
+    <IngredientPrepList
+      recipe={recipe}
+      statusMap={localIngredientStatus[recipe.recipe_id] || {}}
+      shoppingList={shoppingList}
+      onToggleIngredient={toggleLocalIngredient}
+      onAddToShopping={addToShoppingList}
+      onCookNow={(recipeId) => onOpenRecipeDetail?.(recipeId, { autoStartCooking: true })}
+    />
+  );
 
   const loadMealSetRecipes = useCallback(async (mealSetId) => {
     const id = Number(mealSetId);
-    if (!Number.isInteger(id) || id <= 0) {
-      return;
-    }
-
-    if (mealSetRecipesMap[id]) {
-      return;
-    }
+    if (!Number.isInteger(id) || id <= 0 || mealSetRecipesMap[id]) return;
 
     try {
       setMealSetLoadingMap((current) => ({ ...current, [id]: true }));
       const data = await authRequest(`/api/meal-sets/${id}/recipes`);
       const recipes = Array.isArray(data?.recipes) ? data.recipes : [];
-      setMealSetRecipesMap((current) => ({
-        ...current,
-        [id]: recipes,
-      }));
+      setMealSetRecipesMap((current) => ({ ...current, [id]: recipes }));
     } catch (error) {
-      Alert.alert('Lỗi tải món', error.message || 'Không thể tải món ăn trong mâm cơm này.');
+      Alert.alert('Không thể tải món', getFriendlyErrorMessage(error, 'Không thể tải món ăn trong mâm cơm này.'));
     } finally {
       setMealSetLoadingMap((current) => ({ ...current, [id]: false }));
     }
@@ -391,9 +265,7 @@ export default function UserFavoritesScreen({
 
   const handleToggleMealSetExpand = async (mealSetId) => {
     const id = Number(mealSetId);
-    if (!Number.isInteger(id) || id <= 0) {
-      return;
-    }
+    if (!Number.isInteger(id) || id <= 0) return;
 
     if (expandedMealSetId === id) {
       setExpandedMealSetId(null);
@@ -405,26 +277,29 @@ export default function UserFavoritesScreen({
   };
 
   return (
-    <SafeAreaView style={styles.screen} edges={['top', 'bottom']}>
-      <AppHeader
-        user={user}
-        onUpgradePress={onNavigateUpgrade}
-        onLoginPress={onLoginPress}
-        onSignupPress={onSignupPress}
-        isGuest={isGuest}
-        onAccountPress={() => setMenuOpen((current) => !current)}
-      />
-
-      <AppAccountMenu
-        visible={menuOpen}
-        onClose={() => setMenuOpen(false)}
-        user={user}
-        onAchievementPress={onAchievementPress}
-        onLogout={onRequestLogout}
-      />
-
+    <ScreenShell
+      role="user"
+      activeKey="favorites"
+      isGuest={isGuest}
+      user={user}
+      usageCount={usageCount}
+      showBottomNav={!isGuest}
+      onLoginPress={onLoginPress}
+      onSignupPress={onSignupPress}
+      onUpgradePress={onNavigateUpgrade}
+      onLogout={onRequestLogout}
+      onAchievementPress={onAchievementPress}
+      navHandlers={{
+        home: onNavigateHome,
+        suggest: onNavigateSuggest,
+        menu: onNavigateMeal,
+        recipes: onNavigateRecipeSubmission,
+        upgrade: onNavigateUpgrade,
+        shopping: onNavigateShopping,
+      }}
+    >
       <ScrollView contentContainerStyle={styles.container}>
-        <View style={styles.card}>
+        <AppCard style={styles.card}>
           <Text style={styles.title}>Mục yêu thích của bạn</Text>
           <Text style={styles.subtitle}>Xem nhanh công thức và mâm cơm bạn đã lưu.</Text>
 
@@ -434,7 +309,9 @@ export default function UserFavoritesScreen({
               onPress={() => setActiveTab('recipes')}
             >
               <Text style={[styles.tabText, activeTab === 'recipes' && styles.tabTextActive]}>Công thức</Text>
-              <Text style={[styles.tabCount, activeTab === 'recipes' && styles.tabCountActive]}>{recipeCountText}</Text>
+              <Text style={[styles.tabCount, activeTab === 'recipes' && styles.tabCountActive]}>
+                {recipeCountText}
+              </Text>
             </Pressable>
 
             <Pressable
@@ -442,16 +319,14 @@ export default function UserFavoritesScreen({
               onPress={() => setActiveTab('mealSets')}
             >
               <Text style={[styles.tabText, activeTab === 'mealSets' && styles.tabTextActive]}>Mâm cơm</Text>
-              <Text style={[styles.tabCount, activeTab === 'mealSets' && styles.tabCountActive]}>{mealSetCountText}</Text>
+              <Text style={[styles.tabCount, activeTab === 'mealSets' && styles.tabCountActive]}>
+                {mealSetCountText}
+              </Text>
             </Pressable>
           </View>
-        </View>
+        </AppCard>
 
-        {loading ? (
-          <View style={styles.loadingWrap}>
-            <ActivityIndicator size="small" color="#f97316" />
-          </View>
-        ) : null}
+        {loading ? <LoadingState message="Đang tải mục yêu thích..." style={styles.loadingWrap} /> : null}
 
         {!loading && activeTab === 'recipes' ? (
           favoriteRecipes.length > 0 ? (
@@ -470,32 +345,37 @@ export default function UserFavoritesScreen({
                     <Text style={styles.itemMeta}>Yêu thích: {Number(item.like_count) || 0}</Text>
                   </View>
                   <View style={styles.itemActions}>
-                    <Pressable 
+                    <Pressable
                       onPress={() => handleToggleExpand(item, item.recipe_id, 'direct')}
-                      style={[styles.shoppingToggleBtn, expandedRecipeId === item.recipe_id && styles.shoppingToggleBtnActive]}
+                      style={[
+                        styles.shoppingToggleBtn,
+                        expandedRecipeId === item.recipe_id && styles.shoppingToggleBtnActive,
+                      ]}
                       disabled={fetchingRecipeId === item.recipe_id}
                     >
                       {fetchingRecipeId === item.recipe_id ? (
-                        <ActivityIndicator size="small" color="#f97316" />
+                        <ActivityIndicator size="small" color={COLORS.primary} />
                       ) : (
-                        <MaterialCommunityIcons 
-                          name={expandedRecipeId === item.recipe_id ? 'chevron-up' : 'format-list-checks'} 
-                          size={20} 
-                          color={expandedRecipeId === item.recipe_id ? '#fff' : '#f97316'} 
+                        <MaterialCommunityIcons
+                          name={expandedRecipeId === item.recipe_id ? 'chevron-up' : 'format-list-checks'}
+                          size={20}
+                          color={expandedRecipeId === item.recipe_id ? COLORS.white : COLORS.primary}
                         />
                       )}
                     </Pressable>
-                    <Feather name="chevron-right" size={18} color="#9ca3af" />
+                    <Feather name="chevron-right" size={18} color={COLORS.textPlaceholder} />
                   </View>
                 </Pressable>
-                {expandedRecipeId === item.recipe_id && renderRecipeIngredients(item)}
+                {expandedRecipeId === item.recipe_id ? renderRecipeIngredients(item) : null}
               </View>
             ))
           ) : (
-            <View style={styles.emptyCard}>
-              <Feather name="heart" size={20} color="#94a3b8" />
-              <Text style={styles.emptyText}>Bạn chưa có công thức yêu thích nào.</Text>
-            </View>
+            <EmptyState
+              icon="heart"
+              iconSize={26}
+              title="Bạn chưa có công thức yêu thích nào."
+              style={styles.emptyCard}
+            />
           )
         ) : null}
 
@@ -527,17 +407,20 @@ export default function UserFavoritesScreen({
                   <Feather
                     name={expandedMealSetId === Number(item.meal_set_id) ? 'chevron-up' : 'chevron-down'}
                     size={16}
-                    color="#f97316"
+                    color={COLORS.primary}
                   />
                 </Pressable>
 
                 {expandedMealSetId === Number(item.meal_set_id) ? (
                   <View style={styles.innerRecipeList}>
                     {mealSetLoadingMap[Number(item.meal_set_id)] ? (
-                      <ActivityIndicator size="small" color="#f97316" />
+                      <ActivityIndicator size="small" color={COLORS.primary} />
                     ) : (
                       (mealSetRecipesMap[Number(item.meal_set_id)] || []).map((recipe) => (
-                        <View key={`meal-set-${item.meal_set_id}-recipe-${recipe.recipe_id}`} style={styles.recipeCardWrapper}>
+                        <View
+                          key={`meal-set-${item.meal_set_id}-recipe-${recipe.recipe_id}`}
+                          style={styles.recipeCardWrapper}
+                        >
                           <Pressable
                             style={styles.innerRecipeRow}
                             onPress={() => onOpenRecipeDetail?.(recipe.recipe_id)}
@@ -550,25 +433,41 @@ export default function UserFavoritesScreen({
                               </Text>
                             </View>
                             <View style={styles.itemActions}>
-                              <Pressable 
-                                onPress={() => handleToggleExpand(recipe, `${item.meal_set_id}-${recipe.recipe_id}`, 'mealSet')}
-                                style={[styles.shoppingToggleBtn, expandedRecipeId === `${item.meal_set_id}-${recipe.recipe_id}` && styles.shoppingToggleBtnActive]}
+                              <Pressable
+                                onPress={() =>
+                                  handleToggleExpand(recipe, `${item.meal_set_id}-${recipe.recipe_id}`, 'mealSet')
+                                }
+                                style={[
+                                  styles.shoppingToggleBtn,
+                                  expandedRecipeId === `${item.meal_set_id}-${recipe.recipe_id}` &&
+                                    styles.shoppingToggleBtnActive,
+                                ]}
                                 disabled={fetchingRecipeId === recipe.recipe_id}
                               >
                                 {fetchingRecipeId === recipe.recipe_id ? (
-                                  <ActivityIndicator size="small" color="#f97316" />
+                                  <ActivityIndicator size="small" color={COLORS.primary} />
                                 ) : (
-                                  <MaterialCommunityIcons 
-                                    name={expandedRecipeId === `${item.meal_set_id}-${recipe.recipe_id}` ? 'chevron-up' : 'format-list-checks'} 
-                                    size={18} 
-                                    color={expandedRecipeId === `${item.meal_set_id}-${recipe.recipe_id}` ? '#fff' : '#f97316'} 
+                                  <MaterialCommunityIcons
+                                    name={
+                                      expandedRecipeId === `${item.meal_set_id}-${recipe.recipe_id}`
+                                        ? 'chevron-up'
+                                        : 'format-list-checks'
+                                    }
+                                    size={18}
+                                    color={
+                                      expandedRecipeId === `${item.meal_set_id}-${recipe.recipe_id}`
+                                        ? COLORS.white
+                                        : COLORS.primary
+                                    }
                                   />
                                 )}
                               </Pressable>
-                              <Feather name="chevron-right" size={16} color="#9ca3af" />
+                              <Feather name="chevron-right" size={16} color={COLORS.textPlaceholder} />
                             </View>
                           </Pressable>
-                          {expandedRecipeId === `${item.meal_set_id}-${recipe.recipe_id}` && renderRecipeIngredients(recipe)}
+                          {expandedRecipeId === `${item.meal_set_id}-${recipe.recipe_id}`
+                            ? renderRecipeIngredients(recipe)
+                            : null}
                         </View>
                       ))
                     )}
@@ -577,31 +476,21 @@ export default function UserFavoritesScreen({
               </View>
             ))
           ) : (
-            <View style={styles.emptyCard}>
-              <MaterialCommunityIcons name="silverware-fork-knife" size={20} color="#94a3b8" />
-              <Text style={styles.emptyText}>Bạn chưa có mâm cơm yêu thích nào.</Text>
-            </View>
+            <EmptyState
+              icon="silverware-fork-knife"
+              iconFamily={MaterialCommunityIcons}
+              iconSize={26}
+              title="Bạn chưa có mâm cơm yêu thích nào."
+              style={styles.emptyCard}
+            />
           )
         ) : null}
       </ScrollView>
-
-      {!isGuest ? (
-        <AppBottomNav
-          activeKey="favorites"
-          onTabPress={handleBottomTabPress}
-          user={user}
-          usageCount={usageCount}
-        />
-      ) : null}
-    </SafeAreaView>
+    </ScreenShell>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: {
-    flex: 1,
-    backgroundColor: '#eef1f5',
-  },
   container: {
     paddingHorizontal: 14,
     paddingTop: 12,
@@ -609,21 +498,16 @@ const styles = StyleSheet.create({
     paddingBottom: 28,
   },
   card: {
-    backgroundColor: '#fff',
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: '#e5e7eb',
-    padding: 14,
     gap: 10,
   },
   title: {
     fontSize: 22,
     fontWeight: '700',
-    color: '#111827',
+    color: COLORS.text,
   },
   subtitle: {
     fontSize: 13,
-    color: '#64748b',
+    color: COLORS.textMuted,
   },
   tabRow: {
     flexDirection: 'row',
@@ -634,57 +518,53 @@ const styles = StyleSheet.create({
     flex: 1,
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: '#e5e7eb',
-    backgroundColor: '#f8fafc',
+    borderColor: COLORS.divider,
+    backgroundColor: COLORS.background,
     paddingVertical: 10,
     alignItems: 'center',
     gap: 3,
   },
   tabButtonActive: {
-    borderColor: '#fdba74',
-    backgroundColor: '#fff7ed',
+    borderColor: COLORS.primaryBorderStrong,
+    backgroundColor: COLORS.primarySoft,
   },
   tabText: {
     fontSize: 14,
     fontWeight: '700',
-    color: '#475569',
+    color: COLORS.textSecondary,
   },
   tabTextActive: {
-    color: '#c2410c',
+    color: COLORS.primaryDeep,
   },
   tabCount: {
     fontSize: 12,
-    color: '#94a3b8',
+    color: COLORS.textPlaceholder,
   },
   tabCountActive: {
-    color: '#ea580c',
+    color: COLORS.primaryDark,
   },
   loadingWrap: {
-    paddingVertical: 16,
-    alignItems: 'center',
+    paddingVertical: 20,
   },
   itemCard: {
-    backgroundColor: '#fff',
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: '#e5e7eb',
+    backgroundColor: COLORS.surface,
     padding: 10,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
   },
   mealSetCardWrap: {
-    backgroundColor: '#fff',
-    borderRadius: 14,
+    backgroundColor: COLORS.surface,
+    borderRadius: THEME.radius.md,
     borderWidth: 1,
-    borderColor: '#e5e7eb',
+    borderColor: COLORS.divider,
     overflow: 'hidden',
   },
   itemImage: {
     width: 82,
     height: 82,
-    borderRadius: 10,
-    backgroundColor: '#e5e7eb',
+    borderRadius: THEME.radius.sm,
+    backgroundColor: COLORS.divider,
   },
   itemBody: {
     flex: 1,
@@ -693,38 +573,38 @@ const styles = StyleSheet.create({
   itemTitle: {
     fontSize: 16,
     fontWeight: '700',
-    color: '#111827',
+    color: COLORS.text,
   },
   itemMeta: {
     fontSize: 12,
-    color: '#64748b',
+    color: COLORS.textMuted,
   },
   expandButton: {
     borderTopWidth: 1,
-    borderTopColor: '#f1f5f9',
+    borderTopColor: COLORS.borderSubtle,
     paddingHorizontal: 12,
     minHeight: 40,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: '#fff7ed',
+    backgroundColor: COLORS.primarySoft,
   },
   expandButtonText: {
     fontSize: 13,
     fontWeight: '700',
-    color: '#f97316',
+    color: COLORS.primary,
   },
   innerRecipeList: {
     borderTopWidth: 1,
-    borderTopColor: '#ffedd5',
-    backgroundColor: '#fff',
+    borderTopColor: COLORS.primaryTint,
+    backgroundColor: COLORS.surface,
     padding: 10,
     gap: 8,
   },
   innerRecipeRow: {
-    borderRadius: 10,
+    borderRadius: THEME.radius.sm,
     borderWidth: 1,
-    borderColor: '#e5e7eb',
+    borderColor: COLORS.divider,
     padding: 8,
     flexDirection: 'row',
     alignItems: 'center',
@@ -733,8 +613,8 @@ const styles = StyleSheet.create({
   innerRecipeImage: {
     width: 52,
     height: 52,
-    borderRadius: 8,
-    backgroundColor: '#e5e7eb',
+    borderRadius: THEME.radius.xs,
+    backgroundColor: COLORS.divider,
   },
   innerRecipeBody: {
     flex: 1,
@@ -742,94 +622,25 @@ const styles = StyleSheet.create({
   innerRecipeTitle: {
     fontSize: 14,
     fontWeight: '700',
-    color: '#111827',
+    color: COLORS.text,
   },
   innerRecipeMeta: {
     marginTop: 2,
     fontSize: 12,
-    color: '#64748b',
+    color: COLORS.textMuted,
   },
   emptyCard: {
-    backgroundColor: '#fff',
-    borderRadius: 14,
+    backgroundColor: COLORS.surface,
+    borderRadius: THEME.radius.md,
     borderWidth: 1,
-    borderColor: '#e5e7eb',
-    paddingVertical: 22,
-    alignItems: 'center',
-    gap: 8,
-  },
-  emptyText: {
-    fontSize: 13,
-    color: '#64748b',
-  },
-  menuBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(17, 24, 39, 0.25)',
-    justifyContent: 'flex-start',
-  },
-  menuPopup: {
-    marginTop: 80,
-    marginRight: 14,
-    alignSelf: 'flex-end',
-    width: 260,
-    borderRadius: 14,
-    backgroundColor: '#ffffff',
-    borderWidth: 1,
-    borderColor: '#e5e7eb',
-    shadowColor: '#111827',
-    shadowOpacity: 0.15,
-    shadowOffset: { width: 0, height: 10 },
-    shadowRadius: 18,
-    elevation: 10,
-    overflow: 'hidden',
-  },
-  menuHeader: {
-    backgroundColor: '#fff7ed',
-    borderBottomWidth: 1,
-    borderBottomColor: '#fed7aa',
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-  },
-  menuName: {
-    fontSize: 16,
-    fontWeight: '700',
-    color: '#111827',
-  },
-  menuEmail: {
-    marginTop: 2,
-    fontSize: 13,
-    color: '#6b7280',
-  },
-  menuRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-  },
-  menuIconWrap: {
-    width: 30,
-    height: 30,
-    borderRadius: 8,
-    backgroundColor: '#f3f4f6',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  menuText: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: '#374151',
-  },
-  menuTextDanger: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: '#ef4444',
+    borderColor: COLORS.divider,
+    paddingVertical: 24,
   },
   recipeCardWrapper: {
-    backgroundColor: '#fff',
-    borderRadius: 14,
+    backgroundColor: COLORS.surface,
+    borderRadius: THEME.radius.md,
     borderWidth: 1,
-    borderColor: '#e5e7eb',
+    borderColor: COLORS.divider,
     overflow: 'hidden',
   },
   itemActions: {
@@ -840,71 +651,15 @@ const styles = StyleSheet.create({
   shoppingToggleBtn: {
     width: 34,
     height: 34,
-    borderRadius: 8,
-    backgroundColor: '#fff7ed',
+    borderRadius: THEME.radius.xs,
+    backgroundColor: COLORS.primarySoft,
     borderWidth: 1,
-    borderColor: '#ffedd5',
+    borderColor: COLORS.primaryTint,
     alignItems: 'center',
     justifyContent: 'center',
   },
   shoppingToggleBtnActive: {
-    backgroundColor: '#f97316',
-    borderColor: '#f97316',
-  },
-  expandedIngredients: {
-    padding: 12,
-    backgroundColor: '#f8fafc',
-    borderTopWidth: 1,
-    borderTopColor: '#e5e7eb',
-  },
-  expandedHeaderRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 8,
-  },
-  expandedTitle: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: '#334155',
-  },
-  miniCookNowBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: '#10b981',
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 8,
-  },
-  miniCookNowBtnText: {
-    color: '#fff',
-    fontSize: 12,
-    fontWeight: '800',
-  },
-  ingredientRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 6,
-  },
-  ingCheckbox: {
-    marginRight: 8,
-  },
-  ingName: {
-    flex: 1,
-    fontSize: 14,
-    color: '#475569',
-  },
-  ingNameChecked: {
-    textDecorationLine: 'line-through',
-    color: '#94a3b8',
-  },
-  ingAddBtn: {
-    padding: 4,
-  },
-  emptyIngredientsText: {
-    fontSize: 13,
-    color: '#94a3b8',
-    fontStyle: 'italic',
+    backgroundColor: COLORS.primary,
+    borderColor: COLORS.primary,
   },
 });

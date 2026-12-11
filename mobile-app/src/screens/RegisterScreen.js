@@ -1,52 +1,11 @@
 import React, { useMemo, useState } from 'react';
-import {
-  ActivityIndicator,
-  Alert,
-  KeyboardAvoidingView,
-  Modal,
-  Platform,
-  Pressable,
-  SafeAreaView,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from 'react-native';
-import { Feather } from '@expo/vector-icons';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { register } from '../services/authApi';
+import { AppButton, AppInput, AuthLayout, COLORS, THEME } from '../root';
+import { getFriendlyErrorMessage } from '../utils/errorMessages';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PASSWORD_POLICY_REGEX = /^(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{6,}$/;
-
-const InputField = ({ 
-  icon, 
-  placeholder, 
-  value, 
-  onChangeText, 
-  secureTextEntry = false,
-  isPassword = false,
-  onToggleSecure
-}) => (
-  <View style={styles.inputWrap}>
-    <Feather name={icon} size={18} color="#98a2b3" />
-    <TextInput
-      value={value}
-      onChangeText={onChangeText}
-      placeholder={placeholder}
-      placeholderTextColor="#98a2b3"
-      autoCapitalize="none"
-      autoCorrect={false}
-      secureTextEntry={secureTextEntry}
-      style={styles.input}
-    />
-    {isPassword && (
-      <Pressable onPress={onToggleSecure} hitSlop={10}>
-        <Feather name={secureTextEntry ? "eye-off" : "eye"} size={18} color="#98a2b3" />
-      </Pressable>
-    )}
-  </View>
-);
 
 export default function RegisterScreen({ onClose, onRegisterSuccess }) {
   const [fullName, setFullName] = useState('');
@@ -111,174 +70,144 @@ export default function RegisterScreen({ onClose, onRegisterSuccess }) {
 
       showNotice('Tài khoản của bạn đã được tạo thành công. Vui lòng đăng nhập.', true);
     } catch (error) {
-      showNotice(error.message || 'Không thể đăng ký tài khoản.');
+      showNotice(getFriendlyErrorMessage(error, 'Không thể đăng ký tài khoản lúc này. Vui lòng thử lại.'));
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <View style={styles.screen}>
-      <Modal
-        animationType="fade"
-        transparent
-        visible={noticeVisible}
-        onRequestClose={handleNoticeClose}
-      >
-        <View style={styles.noticeBackdrop}>
-          <View style={styles.noticeCard}>
-            <Text style={[styles.noticeTitle, isSuccess && styles.successTitle]}>
-              {isSuccess ? 'Thành công' : 'Thông báo'}
-            </Text>
-            <Text style={styles.noticeMessage}>{noticeMessage}</Text>
-            <Pressable style={styles.noticeButton} onPress={handleNoticeClose}>
-              <Text style={styles.noticeButtonText}>OK</Text>
-            </Pressable>
-          </View>
-        </View>
-      </Modal>
+    <AuthLayout
+      subtitle="Tạo tài khoản bếp ăn thông minh"
+      onClose={onClose}
+      noticeVisible={noticeVisible}
+      noticeTitle={isSuccess ? 'Thành công' : 'Thông báo'}
+      noticeMessage={noticeMessage}
+      noticeTone={isSuccess ? 'success' : 'default'}
+      onCloseNotice={handleNoticeClose}
+    >
+      <Text style={styles.title}>Đăng ký</Text>
+      <Text style={styles.subtitle}>Điền thông tin để bắt đầu trải nghiệm cùng NutriChef</Text>
 
-      <SafeAreaView style={{ flex: 0, backgroundColor: '#020a1f' }} />
-      
-      <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        style={{ flex: 1, backgroundColor: '#020a1f' }}
-      >
-        <View style={styles.topOverlay}>
-          <View style={styles.logoPlaceholder}>
-            <Feather name="pie-chart" size={50} color="#f55f12" />
-            <Text style={styles.logoText}>NutriChef</Text>
-          </View>
-        </View>
+      <AppInput
+        label="Họ và tên"
+        icon="user"
+        placeholder="Nguyễn Văn A"
+        value={fullName}
+        onChangeText={setFullName}
+        autoCapitalize="words"
+        autoCorrect={false}
+      />
 
-        <SafeAreaView style={styles.cardContainer} edges={['bottom']}>
-          <ScrollView style={styles.card} showsVerticalScrollIndicator={false}>
-            <View style={styles.titleRow}>
-              <Text style={styles.title}>Đăng ký</Text>
-              <Pressable onPress={onClose} hitSlop={15}>
-                <Feather name="x" size={26} color="#98a2b3" />
-              </Pressable>
-            </View>
+      <AppInput
+        label="Email"
+        icon="mail"
+        placeholder="name@example.com"
+        value={email}
+        onChangeText={setEmail}
+        autoCapitalize="none"
+        autoCorrect={false}
+        keyboardType="email-address"
+      />
 
-            <Text style={styles.label}>Họ và tên</Text>
-            <InputField
-              icon="user"
-              placeholder="Nguyễn Văn A"
-              value={fullName}
-              onChangeText={setFullName}
-            />
+      <AppInput
+        label="Mật khẩu"
+        icon="lock"
+        placeholder="Tối thiểu 6 ký tự (Hoa, số, ký tự đặc biệt)"
+        value={password}
+        onChangeText={setPassword}
+        autoCapitalize="none"
+        autoCorrect={false}
+        secureTextEntry={!showPassword}
+        isPassword
+        onToggleSecure={() => setShowPassword(!showPassword)}
+      />
 
-            <Text style={styles.label}>Email</Text>
-            <InputField
-              icon="mail"
-              placeholder="your@email.com"
-              value={email}
-              onChangeText={setEmail}
-            />
+      <AppInput
+        label="Xác nhận mật khẩu"
+        icon="shield"
+        placeholder="Nhập lại mật khẩu"
+        value={confirmPassword}
+        onChangeText={setConfirmPassword}
+        autoCapitalize="none"
+        autoCorrect={false}
+        secureTextEntry={!showPassword}
+      />
 
-            <Text style={styles.label}>Mật khẩu</Text>
-            <InputField
-              icon="lock"
-              placeholder="••••••••"
-              value={password}
-              onChangeText={setPassword}
-              secureTextEntry={!showPassword}
-              isPassword
-              onToggleSecure={() => setShowPassword(!showPassword)}
-            />
+      <View style={styles.policyWrap}>
+        <Text style={styles.policyText}>
+          Bằng cách đăng ký, bạn đồng ý với{' '}
+          <Text style={styles.policyLink}>Điều khoản dịch vụ</Text> và{' '}
+          <Text style={styles.policyLink}>Chính sách bảo mật</Text> của NutriChef.
+        </Text>
+      </View>
 
-            <Text style={styles.label}>Xác nhận mật khẩu</Text>
-            <InputField
-              icon="shield"
-              placeholder="••••••••"
-              value={confirmPassword}
-              onChangeText={setConfirmPassword}
-              secureTextEntry={!showPassword}
-            />
+      <AppButton
+        title="Tạo tài khoản"
+        onPress={handleRegister}
+        loading={loading}
+        size="lg"
+        fullWidth
+        style={[styles.actionButton, !canSubmit && styles.actionButtonMuted]}
+      />
 
-            <View style={styles.policyWrap}>
-              <Text style={styles.policyText}>
-                Bằng cách đăng ký, bạn đồng ý với{' '}
-                <Text style={styles.policyLink}>Điều khoản dịch vụ</Text> và{' '}
-                <Text style={styles.policyLink}>Chính sách bảo mật</Text> của chúng tôi.
-              </Text>
-            </View>
-
-            <Pressable
-              onPress={handleRegister}
-              disabled={loading}
-              style={[styles.actionButton, loading && styles.buttonDisabled]}
-            >
-              {loading ? (
-                <ActivityIndicator size="small" color="#ffffff" />
-              ) : (
-                <Text style={styles.actionButtonText}>Tạo tài khoản</Text>
-              )}
-            </Pressable>
-
-            <View style={styles.loginRow}>
-              <Text style={styles.loginHint}>Đã có tài khoản?</Text>
-              <Pressable onPress={onClose}>
-                <Text style={styles.loginLink}> Đăng nhập</Text>
-              </Pressable>
-            </View>
-          </ScrollView>
-        </SafeAreaView>
-      </KeyboardAvoidingView>
-    </View>
+      <View style={styles.loginRow}>
+        <Text style={styles.loginHint}>Đã có tài khoản?</Text>
+        <Pressable onPress={onClose} hitSlop={8}>
+          <Text style={styles.loginLink}> Đăng nhập</Text>
+        </Pressable>
+      </View>
+    </AuthLayout>
   );
 }
 
-// Reuse styles from LoginScreen for consistency
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: '#020a1f' },
-  topOverlay: {
-    height: 140,
-    backgroundColor: '#020a1f',
-    justifyContent: 'center',
-    alignItems: 'center',
+  title: {
+    fontSize: 26,
+    fontFamily: THEME.fonts.bold,
+    fontWeight: '800',
+    color: COLORS.text,
   },
-  logoPlaceholder: { alignItems: 'center', marginTop: 10 },
-  logoText: { color: '#ffffff', fontSize: 20, fontWeight: '900', marginTop: 5, letterSpacing: 1 },
-  cardContainer: { flex: 1, backgroundColor: '#ffffff', borderTopLeftRadius: 32, borderTopRightRadius: 32 },
-  card: { flex: 1, paddingHorizontal: 24, paddingTop: 30 },
-  titleRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 },
-  title: { fontSize: 32, fontWeight: '800', color: '#111827' },
-  label: { marginBottom: 8, fontSize: 14, fontWeight: '700', color: '#374151' },
-  inputWrap: {
-    minHeight: 52,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: '#e5e7eb',
-    backgroundColor: '#f9fafb',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 12,
-    marginBottom: 16,
+  subtitle: {
+    marginTop: 4,
+    marginBottom: 18,
+    fontSize: 13.5,
+    lineHeight: 19,
+    fontFamily: THEME.fonts.regular,
+    color: COLORS.textMuted,
   },
-  input: { flex: 1, fontSize: 16, color: '#111827' },
-  policyWrap: { marginBottom: 24 },
-  policyText: { color: '#6b7280', fontSize: 13, lineHeight: 18 },
-  policyLink: { color: '#f55f12', fontWeight: '600' },
+  policyWrap: {
+    marginTop: 4,
+    marginBottom: 18,
+  },
+  policyText: {
+    color: COLORS.textMuted,
+    fontSize: 12.5,
+    lineHeight: 18,
+  },
+  policyLink: {
+    color: COLORS.primary,
+    fontWeight: '600',
+  },
   actionButton: {
-    height: 52,
-    borderRadius: 12,
-    backgroundColor: '#f55f12',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 20,
+    marginBottom: 18,
   },
-  buttonDisabled: { opacity: 0.7 },
-  actionButtonText: { color: '#ffffff', fontSize: 17, fontWeight: '800' },
-  loginRow: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', marginBottom: 40 },
-  loginHint: { color: '#6b7280', fontSize: 15 },
-  loginLink: { color: '#f55f12', fontSize: 15, fontWeight: '700' },
-  noticeBackdrop: { flex: 1, backgroundColor: 'rgba(0, 0, 0, 0.45)', justifyContent: 'center', alignItems: 'center', paddingHorizontal: 20 },
-  noticeCard: { width: '100%', maxWidth: 360, backgroundColor: '#ffffff', borderRadius: 16, padding: 18 },
-  noticeTitle: { fontSize: 18, fontWeight: '800', color: '#111827', marginBottom: 10 },
-  successTitle: { color: '#10b981' },
-  noticeMessage: { fontSize: 15, lineHeight: 21, color: '#374151', marginBottom: 16 },
-  noticeButton: { alignSelf: 'flex-end', backgroundColor: '#f55f12', borderRadius: 10, paddingHorizontal: 16, paddingVertical: 10 },
-  noticeButtonText: { color: '#ffffff', fontSize: 14, fontWeight: '700' },
+  actionButtonMuted: {
+    opacity: 0.92,
+  },
+  loginRow: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  loginHint: {
+    color: COLORS.textMuted,
+    fontSize: 14.5,
+  },
+  loginLink: {
+    color: COLORS.primary,
+    fontSize: 14.5,
+    fontFamily: THEME.fonts.bold,
+    fontWeight: '700',
+  },
 });

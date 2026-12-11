@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, StyleSheet, View } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Alert, Animated, Image, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as WebBrowser from 'expo-web-browser';
+import { THEME } from './src/root';
 import HomeScreen from './src/screens/HomeScreen';
 import IngredientSuggestionScreen from './src/screens/IngredientSuggestionScreen';
 import UserMealSetScreen from './src/screens/UserMealSetScreen';
@@ -20,8 +21,53 @@ import AchievementScreen from './src/screens/AchievementScreen';
 import LoginScreen from './src/screens/LoginScreen';
 import RegisterScreen from './src/screens/RegisterScreen';
 import { bootstrapAuthSession, logout } from './src/services/authApi';
+import { onAuthSessionExpired } from './src/services/client';
+import SwipeBackContainer from './src/components/SwipeBackContainer';
 
 WebBrowser.maybeCompleteAuthSession();
+
+const NUTRICHEF_LOGO = require('./assets/splash-icon.png');
+
+function BootSplashScreen() {
+  const scaleAnim = useRef(new Animated.Value(0.88)).current;
+  const opacityAnim = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    Animated.parallel([
+      Animated.spring(scaleAnim, {
+        toValue: 1,
+        friction: 7,
+        tension: 65,
+        useNativeDriver: true,
+      }),
+      Animated.timing(opacityAnim, {
+        toValue: 1,
+        duration: 380,
+        useNativeDriver: true,
+      }),
+    ]).start();
+  }, [opacityAnim, scaleAnim]);
+
+  return (
+    <View style={styles.bootScreen}>
+      <Animated.View
+        style={[
+          styles.bootLogoCard,
+          { opacity: opacityAnim, transform: [{ scale: scaleAnim }] },
+        ]}
+      >
+        <Image source={NUTRICHEF_LOGO} style={styles.bootLogoImage} resizeMode="contain" />
+        <Text style={styles.bootBrandTitle}>NutriChef</Text>
+        <Text style={styles.bootBrandSubtitle}>Gợi ý món ngon mỗi ngày</Text>
+      </Animated.View>
+
+      <View style={styles.bootFooter}>
+        <ActivityIndicator size="small" color={THEME.colors.primary} />
+        <Text style={styles.bootLoadingText}>Đang chuẩn bị gian bếp...</Text>
+      </View>
+    </View>
+  );
+}
 
 export default function App() {
   const [activeScreen, setActiveScreen] = useState('home');
@@ -78,12 +124,12 @@ export default function App() {
         'Bạn cần nâng cấp để mở khóa tính năng này (Bạn đã dùng hết 3 lượt miễn phí hôm nay).',
         [
           { text: 'Để sau', style: 'cancel' },
-          { text: 'Nâng cấp ngay', onPress: () => navigateTo('upgrade') },
+          { text: 'Nâng cấp ngay', onPress: () => switchToTab('upgrade') },
         ]
       );
       return;
     }
-    navigateTo('suggest');
+    switchToTab('suggest');
   };
 
   const handleMealTabPress = () => {
@@ -93,12 +139,12 @@ export default function App() {
         'Tính năng Mâm cơm chỉ dành cho thành viên Premium. Hãy nâng cấp để trải nghiệm trọn vẹn!',
         [
           { text: 'Để sau', style: 'cancel' },
-          { text: 'Nâng cấp ngay', onPress: () => navigateTo('upgrade') },
+          { text: 'Nâng cấp ngay', onPress: () => switchToTab('upgrade') },
         ]
       );
       return;
     }
-    navigateTo('meal');
+    switchToTab('meal');
   };
 
   const handleRecipeSubmitTabPress = () => {
@@ -108,22 +154,46 @@ export default function App() {
         'Tính năng Đóng góp công thức chỉ dành cho thành viên Premium. Hãy nâng cấp để đóng góp nội dung!',
         [
           { text: 'Để sau', style: 'cancel' },
-          { text: 'Nâng cấp ngay', onPress: () => navigateTo('upgrade') },
+          { text: 'Nâng cấp ngay', onPress: () => switchToTab('upgrade') },
         ]
       );
       return;
     }
-    navigateTo('recipe-submit');
+    switchToTab('recipe-submit');
   };
 
   const handleShoppingTabPress = () => {
-    navigateTo('shopping');
+    switchToTab('shopping');
   };
 
   const resetTo = useCallback((screenKey) => {
     setScreenHistory([]);
     setActiveScreen(screenKey);
   }, []);
+
+  const switchToTab = useCallback(
+    (tabKey) => {
+      if (tabKey === 'home') {
+        setScreenHistory([]);
+        setActiveScreen('home');
+        return;
+      }
+
+      if (activeScreen === tabKey) {
+        return;
+      }
+
+      if (activeScreen === 'recipe-detail' && tabKey === 'shopping') {
+        setScreenHistory((current) => [...current, 'recipe-detail']);
+        setActiveScreen('shopping');
+        return;
+      }
+
+      setScreenHistory(['home']);
+      setActiveScreen(tabKey);
+    },
+    [activeScreen]
+  );
 
   const navigateTo = useCallback((screenKey) => {
     setScreenHistory((current) => {
@@ -150,9 +220,17 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const unsubscribe = onAuthSessionExpired(() => {
+      setCurrentUser(null);
+    });
+    return unsubscribe;
+  }, []);
+
+  useEffect(() => {
     let cancelled = false;
 
     const restoreSession = async () => {
+      const startedAt = Date.now();
       try {
         const user = await bootstrapAuthSession();
         if (cancelled) {
@@ -169,6 +247,11 @@ export default function App() {
 
         setActiveScreen('home');
       } finally {
+        const elapsed = Date.now() - startedAt;
+        const remaining = Math.max(0, 900 - elapsed);
+        if (remaining > 0) {
+          await new Promise((resolve) => setTimeout(resolve, remaining));
+        }
         if (!cancelled) {
           setBootstrapping(false);
         }
@@ -207,6 +290,12 @@ export default function App() {
 
   const [selectedRecipeOptions, setSelectedRecipeOptions] = useState({});
 
+  const previousScreen = screenHistory[screenHistory.length - 1] || null;
+  const keepRecipeDetailMounted =
+    !bootstrapping &&
+    Boolean(selectedRecipeId) &&
+    (activeScreen === 'recipe-detail' || screenHistory.includes('recipe-detail'));
+
   const handleOpenRecipeDetail = (recipeId, options = {}) => {
     if (!recipeId) {
       return;
@@ -217,17 +306,46 @@ export default function App() {
     navigateTo('recipe-detail');
   };
 
-  const handleBackFromRecipeDetail = () => {
+  const handleBackFromRecipeDetail = useCallback(() => {
     goBack('home');
-  };
+  }, [goBack]);
+
+  const swipeBackHandler = useMemo(() => {
+    if (bootstrapping) {
+      return null;
+    }
+
+    if (activeScreen === 'recipe-detail') {
+      return handleBackFromRecipeDetail;
+    }
+
+    if (activeScreen === 'register') {
+      return () => goBack('login');
+    }
+
+    if (activeScreen === 'login') {
+      return () => goBack('home');
+    }
+
+    if (
+      activeScreen === 'admin-users' ||
+      activeScreen === 'admin-ingredients' ||
+      activeScreen === 'admin-recipe-review' ||
+      activeScreen === 'admin-transactions'
+    ) {
+      return () => setActiveScreen('admin');
+    }
+
+    if (activeScreen !== 'home' && activeScreen !== 'admin') {
+      return () => goBack('home');
+    }
+
+    return null;
+  }, [activeScreen, bootstrapping, goBack, handleBackFromRecipeDetail]);
 
   const renderScreen = () => {
     if (bootstrapping) {
-      return (
-        <View style={styles.bootScreen}>
-          <ActivityIndicator size="large" color="#2563eb" />
-        </View>
-      );
+      return <BootSplashScreen />;
     }
 
     if (activeScreen === 'login') {
@@ -323,11 +441,11 @@ export default function App() {
           usageCount={usageCount}
           onUserUpdate={setCurrentUser}
           onLogout={handleLogout}
-          onNavigateHome={() => setActiveScreen('home')}
+          onNavigateHome={() => switchToTab('home')}
           onNavigateSuggest={handleSuggestTabPress}
           onNavigateMeal={handleMealTabPress}
           onNavigateRecipeSubmission={handleRecipeSubmitTabPress}
-          onNavigateFavorites={() => setActiveScreen('favorites')}
+          onNavigateFavorites={() => switchToTab('favorites')}
           onNavigateShopping={handleShoppingTabPress}
           onAchievementPress={() => navigateTo('achievements')}
         />
@@ -343,11 +461,11 @@ export default function App() {
           onSuggestSuccess={incrementUsage}
           onLoginPress={() => navigateTo('login')}
           onSignupPress={() => navigateTo('register')}
-          onNavigateHome={() => navigateTo('home')}
+          onNavigateHome={() => switchToTab('home')}
           onNavigateMeal={handleMealTabPress}
           onNavigateRecipeSubmission={handleRecipeSubmitTabPress}
-          onNavigateFavorites={() => navigateTo('favorites')}
-          onNavigateUpgrade={() => navigateTo('upgrade')}
+          onNavigateFavorites={() => switchToTab('favorites')}
+          onNavigateUpgrade={() => switchToTab('upgrade')}
           onNavigateShopping={handleShoppingTabPress}
           onOpenRecipeDetail={handleOpenRecipeDetail}
           onGoBack={() => goBack('home')}
@@ -365,11 +483,11 @@ export default function App() {
           usageCount={usageCount}
           onLoginPress={() => navigateTo('login')}
           onGoBack={() => goBack('home')}
-          onNavigateHome={() => navigateTo('home')}
+          onNavigateHome={() => switchToTab('home')}
           onNavigateSuggest={handleSuggestTabPress}
           onNavigateRecipeSubmission={handleRecipeSubmitTabPress}
-          onNavigateFavorites={() => navigateTo('favorites')}
-          onNavigateUpgrade={() => navigateTo('upgrade')}
+          onNavigateFavorites={() => switchToTab('favorites')}
+          onNavigateUpgrade={() => switchToTab('upgrade')}
           onNavigateShopping={handleShoppingTabPress}
           onOpenRecipeDetail={handleOpenRecipeDetail}
           onAchievementPress={() => navigateTo('achievements')}
@@ -384,13 +502,17 @@ export default function App() {
           isGuest={!currentUser}
           user={currentUser}
           usageCount={usageCount}
+          canGoBack={screenHistory.length > 0}
+          backLabel={previousScreen === 'recipe-detail' ? 'Quay lại công thức' : 'Về trang chủ'}
+          onGoBack={() => goBack('home')}
+          onOpenRecipeDetail={handleOpenRecipeDetail}
           onLoginPress={() => navigateTo('login')}
-          onNavigateHome={() => navigateTo('home')}
+          onNavigateHome={() => switchToTab('home')}
           onNavigateSuggest={handleSuggestTabPress}
           onNavigateMeal={handleMealTabPress}
           onNavigateRecipeSubmission={handleRecipeSubmitTabPress}
-          onNavigateFavorites={() => navigateTo('favorites')}
-          onNavigateUpgrade={() => navigateTo('upgrade')}
+          onNavigateFavorites={() => switchToTab('favorites')}
+          onNavigateUpgrade={() => switchToTab('upgrade')}
           onNavigateShopping={handleShoppingTabPress}
           onAchievementPress={() => navigateTo('achievements')}
           onRequestLogout={handleLogout}
@@ -405,11 +527,11 @@ export default function App() {
           user={currentUser}
           usageCount={usageCount}
           onLoginPress={() => navigateTo('login')}
-          onNavigateHome={() => navigateTo('home')}
+          onNavigateHome={() => switchToTab('home')}
           onNavigateSuggest={handleSuggestTabPress}
           onNavigateMeal={handleMealTabPress}
           onNavigateRecipeSubmission={handleRecipeSubmitTabPress}
-          onNavigateUpgrade={() => navigateTo('upgrade')}
+          onNavigateUpgrade={() => switchToTab('upgrade')}
           onNavigateShopping={handleShoppingTabPress}
           onOpenRecipeDetail={handleOpenRecipeDetail}
           onAchievementPress={() => navigateTo('achievements')}
@@ -425,11 +547,11 @@ export default function App() {
           user={currentUser}
           usageCount={usageCount}
           onLoginPress={() => navigateTo('login')}
-          onNavigateHome={() => navigateTo('home')}
+          onNavigateHome={() => switchToTab('home')}
           onNavigateSuggest={handleSuggestTabPress}
           onNavigateMeal={handleMealTabPress}
-          onNavigateFavorites={() => navigateTo('favorites')}
-          onNavigateUpgrade={() => navigateTo('upgrade')}
+          onNavigateFavorites={() => switchToTab('favorites')}
+          onNavigateUpgrade={() => switchToTab('upgrade')}
           onNavigateShopping={handleShoppingTabPress}
           onAchievementPress={() => navigateTo('achievements')}
           onRequestLogout={handleLogout}
@@ -438,37 +560,19 @@ export default function App() {
     }
 
     if (activeScreen === 'recipe-detail') {
-      return (
-        <RecipeDetailScreen
-          recipeId={selectedRecipeId}
-          autoStartCooking={selectedRecipeOptions?.autoStartCooking}
-          isGuest={!currentUser}
-          user={currentUser}
-          usageCount={usageCount}
-          onBack={handleBackFromRecipeDetail}
-          onLoginPress={() => navigateTo('login')}
-          onNavigateHome={() => navigateTo('home')}
-          onNavigateSuggest={handleSuggestTabPress}
-          onNavigateMeal={handleMealTabPress}
-          onNavigateRecipeSubmission={handleRecipeSubmitTabPress}
-          onNavigateFavorites={() => navigateTo('favorites')}
-          onNavigateUpgrade={() => navigateTo('upgrade')}
-          onNavigateShopping={handleShoppingTabPress}
-          onRequestLogout={handleLogout}
-        />
-      );
+      return null;
     }
 
     if (activeScreen === 'achievements') {
       return (
         <AchievementScreen
           user={currentUser}
-          onBack={() => navigateTo('home')}
+          onBack={() => switchToTab('home')}
           onNavigateSuggest={handleSuggestTabPress}
           onNavigateMeal={handleMealTabPress}
           onNavigateRecipeSubmission={handleRecipeSubmitTabPress}
-          onNavigateFavorites={() => navigateTo('favorites')}
-          onNavigateUpgrade={() => navigateTo('upgrade')}
+          onNavigateFavorites={() => switchToTab('favorites')}
+          onNavigateUpgrade={() => switchToTab('upgrade')}
           onNavigateShopping={handleShoppingTabPress}
           onLogout={handleLogout}
         />
@@ -483,8 +587,8 @@ export default function App() {
         onNavigateSuggest={handleSuggestTabPress}
         onNavigateMeal={handleMealTabPress}
         onNavigateRecipeSubmission={handleRecipeSubmitTabPress}
-        onNavigateFavorites={() => navigateTo('favorites')}
-        onNavigateUpgrade={() => navigateTo('upgrade')}
+        onNavigateFavorites={() => switchToTab('favorites')}
+        onNavigateUpgrade={() => switchToTab('upgrade')}
         onNavigateShopping={handleShoppingTabPress}
         onOpenRecipeDetail={handleOpenRecipeDetail}
         onAchievementPress={() => navigateTo('achievements')}
@@ -497,7 +601,41 @@ export default function App() {
 
   return (
     <SafeAreaProvider>
-      {renderScreen()}
+      <SwipeBackContainer
+        enabled={Boolean(swipeBackHandler)}
+        onSwipeBack={swipeBackHandler}
+        resetKey={`${activeScreen}:${selectedRecipeId || ''}`}
+      >
+        {keepRecipeDetailMounted ? (
+          <View
+            style={
+              activeScreen === 'recipe-detail'
+                ? styles.preservedLayerActive
+                : styles.preservedLayerHidden
+            }
+          >
+            <RecipeDetailScreen
+              recipeId={selectedRecipeId}
+              autoStartCooking={selectedRecipeOptions?.autoStartCooking}
+              isActive={activeScreen === 'recipe-detail'}
+              isGuest={!currentUser}
+              user={currentUser}
+              usageCount={usageCount}
+              onBack={handleBackFromRecipeDetail}
+              onLoginPress={() => navigateTo('login')}
+              onNavigateHome={() => switchToTab('home')}
+              onNavigateSuggest={handleSuggestTabPress}
+              onNavigateMeal={handleMealTabPress}
+              onNavigateRecipeSubmission={handleRecipeSubmitTabPress}
+              onNavigateFavorites={() => switchToTab('favorites')}
+              onNavigateUpgrade={() => switchToTab('upgrade')}
+              onNavigateShopping={handleShoppingTabPress}
+              onRequestLogout={handleLogout}
+            />
+          </View>
+        ) : null}
+        {renderScreen()}
+      </SwipeBackContainer>
     </SafeAreaProvider>
   );
 }
@@ -506,7 +644,49 @@ const styles = StyleSheet.create({
   bootScreen: {
     flex: 1,
     alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: THEME.colors.primarySoft,
+    paddingHorizontal: 24,
+    paddingTop: 120,
+    paddingBottom: 64,
+  },
+  bootLogoCard: {
+    alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#ffffff',
+  },
+  bootLogoImage: {
+    width: 120,
+    height: 120,
+    marginBottom: 14,
+  },
+  bootBrandTitle: {
+    fontSize: 32,
+    fontFamily: THEME.fonts.bold,
+    fontWeight: '800',
+    color: THEME.colors.primary,
+    letterSpacing: 0.4,
+  },
+  bootBrandSubtitle: {
+    marginTop: 6,
+    fontSize: 15,
+    fontFamily: THEME.fonts.medium,
+    fontWeight: '500',
+    color: THEME.colors.textMuted,
+  },
+  bootFooter: {
+    alignItems: 'center',
+    gap: 10,
+  },
+  bootLoadingText: {
+    fontSize: 13.5,
+    fontFamily: THEME.fonts.medium,
+    fontWeight: '600',
+    color: THEME.colors.textSecondary,
+  },
+  preservedLayerActive: {
+    flex: 1,
+  },
+  preservedLayerHidden: {
+    display: 'none',
   },
 });

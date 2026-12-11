@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Constants from 'expo-constants';
+import { getFriendlyErrorMessage } from '../utils/errorMessages';
 
 const API_PORT = '3000';
 //Tự lấy IP LAN của máy chạy Expo Go để kết nối đến backend khi đang ở chế độ development, tránh lỗi kết nối đến localhost hoặc IP không đúng
@@ -29,6 +30,88 @@ let memoryAccessToken = null;
 let memoryRefreshToken = null;
 let refreshInFlight = null;
 let persistAuthSession = true;
+const authExpiredListeners = new Set();
+
+export const onAuthSessionExpired = (listener) => {
+	if (typeof listener !== 'function') {
+		return () => {};
+	}
+	authExpiredListeners.add(listener);
+	return () => {
+		authExpiredListeners.delete(listener);
+	};
+};
+
+const notifyAuthSessionExpired = () => {
+	authExpiredListeners.forEach((listener) => {
+		try {
+			listener();
+		} catch {
+			// Ignore listener errors during session cleanup.
+		}
+	});
+};
+
+const decodeBase64Url = (input) => {
+	const normalized = String(input || '').replace(/-/g, '+').replace(/_/g, '/');
+	const padLength = (4 - (normalized.length % 4)) % 4;
+	const padded = normalized + '='.repeat(padLength);
+	const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+	let bytes = [];
+
+	for (let i = 0; i < padded.length; i += 4) {
+		const c1 = alphabet.indexOf(padded[i]);
+		const c2 = alphabet.indexOf(padded[i + 1]);
+		const c3 = padded[i + 2] === '=' ? -1 : alphabet.indexOf(padded[i + 2]);
+		const c4 = padded[i + 3] === '=' ? -1 : alphabet.indexOf(padded[i + 3]);
+
+		if (c1 < 0 || c2 < 0) {
+			return null;
+		}
+
+		const triplet = (c1 << 18) | (c2 << 12) | ((c3 >= 0 ? c3 : 0) << 6) | (c4 >= 0 ? c4 : 0);
+		bytes.push((triplet >> 16) & 0xff);
+		if (c3 >= 0) bytes.push((triplet >> 8) & 0xff);
+		if (c4 >= 0) bytes.push(triplet & 0xff);
+	}
+
+	let output = '';
+	for (let i = 0; i < bytes.length; i += 1) {
+		output += String.fromCharCode(bytes[i]);
+	}
+	return output;
+};
+
+const isJwtExpiredOrExpiringSoon = (token, bufferMs = 10000) => {
+	if (!token || typeof token !== 'string') {
+		return true;
+	}
+
+	const parts = token.split('.');
+	if (parts.length !== 3) {
+		return false;
+	}
+
+	try {
+		const rawJson = decodeBase64Url(parts[1]);
+		if (!rawJson) {
+			return false;
+		}
+		const payload = JSON.parse(rawJson);
+		if (typeof payload?.exp !== 'number') {
+			return false;
+		}
+		return payload.exp * 1000 <= Date.now() + bufferMs;
+	} catch {
+		return false;
+	}
+};
+
+const createUnauthorizedError = () => {
+	const error = new Error('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.');
+	error.status = 401;
+	return error;
+};
 
 const readStoredTokens = async () => {
 	if (memoryAccessToken && memoryRefreshToken) {
@@ -92,18 +175,22 @@ const parseResponse = async (response) => {
 	try {
 		data = text ? JSON.parse(text) : null;
 	} catch (e) {
-		// Nếu không phải JSON, có thể là lỗi 404/500 dạng HTML
 		const snippet = text ? text.slice(0, 100) : '(empty)';
 		console.error('Lỗi phân giải JSON từ Server:', snippet);
-		const error = new Error(`Server trả về dữ liệu không hợp lệ (Bắt đầu bằng: ${snippet}). Vui lòng thử lại sau.`);
+		const error = new Error('Hệ thống đang bận, vui lòng thử lại sau.');
 		error.status = response.status;
-		error.rawResponse = text;
 		throw error;
 	}
 
 	if (!response.ok) {
-		const message = data?.message || data?.error || 'Yêu cầu thất bại';
-		const error = new Error(message);
+		const rawMessage = data?.message || data?.error || '';
+		const safeMessage = getFriendlyErrorMessage(
+			{ message: rawMessage, status: response.status },
+			response.status === 401
+				? 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.'
+				: 'Không thể thực hiện yêu cầu lúc này. Vui lòng thử lại sau.'
+		);
+		const error = new Error(safeMessage);
 		error.status = response.status;
 		error.data = data;
 		throw error;
@@ -114,8 +201,12 @@ const parseResponse = async (response) => {
 
 const withNetworkHint = (error) => {
 	const message = String(error?.message || '').toLowerCase();
-	if (message.includes('network request failed') || message.includes('failed to fetch')) {
-		const wrapped = new Error(`Khong ket noi duoc API (${API_BASE_URL}). Kiem tra backend, IP LAN va cung mang Wi-Fi.`);
+	if (
+		message.includes('network request failed') ||
+		message.includes('failed to fetch') ||
+		message.includes('timeout')
+	) {
+		const wrapped = new Error('Không thể kết nối mạng. Vui lòng kiểm tra Wi-Fi hoặc 4G và thử lại.');
 		wrapped.cause = error;
 		return wrapped;
 	}
@@ -126,7 +217,7 @@ const withNetworkHint = (error) => {
 const doRefreshToken = async () => {
 	const { refreshToken } = await readStoredTokens();
 	if (!refreshToken) {
-		throw new Error('Missing refresh token');
+		throw new Error('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.');
 	}
 
 	let response;
@@ -136,6 +227,7 @@ const doRefreshToken = async () => {
 			headers: {
 				Accept: 'application/json',
 				'Content-Type': 'application/json',
+				'ngrok-skip-browser-warning': 'true',
 			},
 			body: JSON.stringify({ refreshToken }),
 		});
@@ -158,6 +250,7 @@ const refreshIfNeeded = async () => {
 		refreshInFlight = doRefreshToken()
 			.catch(async (error) => {
 				await clearAuthTokens();
+				notifyAuthSessionExpired();
 				throw error;
 			})
 			.finally(() => {
@@ -168,17 +261,97 @@ const refreshIfNeeded = async () => {
 	return refreshInFlight;
 };
 
-export const request = async (path, options = {}) => {
+const sendFormDataXhr = (url, method, formData, headers = {}) =>
+	new Promise((resolve, reject) => {
+		const xhr = new XMLHttpRequest();
+		xhr.open(method || 'POST', url);
+
+		Object.entries(headers || {}).forEach(([key, value]) => {
+			const lower = String(key).toLowerCase();
+			if (value !== undefined && value !== null && lower !== 'content-type' && lower !== 'accept') {
+				xhr.setRequestHeader(key, String(value));
+			}
+		});
+
+		xhr.timeout = 45000;
+
+		xhr.onload = () => {
+			const responseText = xhr.responseText || '';
+			const status = xhr.status || 0;
+			resolve({
+				ok: status >= 200 && status < 300,
+				status,
+				text: async () => responseText,
+			});
+		};
+
+		xhr.onerror = () => {
+			reject(new Error('Network request failed'));
+		};
+
+		xhr.ontimeout = () => {
+			reject(new Error('Upload timeout'));
+		};
+
+		xhr.send(formData);
+	});
+
+export const uploadFormData = async (path, formData, options = {}) => {
+	const headers = {
+		'ngrok-skip-browser-warning': 'true',
+		...(options.headers || {}),
+	};
+
 	let response;
 	try {
-		response = await fetch(`${API_BASE_URL}${path}`, {
-			...options,
-			headers: {
-				Accept: 'application/json',
+		response = await sendFormDataXhr(`${API_BASE_URL}${path}`, options.method || 'POST', formData, headers);
+	} catch (error) {
+		throw withNetworkHint(error);
+	}
+
+	const rawText = await response.text();
+	let data = {};
+	try {
+		data = rawText ? JSON.parse(rawText) : {};
+	} catch (_) {
+		throw new Error('Hệ thống đang bận, vui lòng thử lại sau.');
+	}
+
+	if (!response.ok) {
+		const safeMessage = getFriendlyErrorMessage(
+			{ message: data?.error || data?.message || '', status: response.status },
+			'Không thể xử lý yêu cầu lúc này. Vui lòng thử lại sau.'
+		);
+		data = { ...data, error: safeMessage, message: safeMessage };
+	}
+
+	return {
+		ok: response.ok,
+		status: response.status,
+		data,
+		rawText,
+	};
+};
+
+export const request = async (path, options = {}) => {
+	const isFormData = options.body instanceof FormData;
+	let response;
+	try {
+		if (isFormData) {
+			response = await sendFormDataXhr(`${API_BASE_URL}${path}`, options.method || 'POST', options.body, {
 				'ngrok-skip-browser-warning': 'true',
 				...(options.headers || {}),
-			},
-		});
+			});
+		} else {
+			response = await fetch(`${API_BASE_URL}${path}`, {
+				...options,
+				headers: {
+					Accept: 'application/json',
+					'ngrok-skip-browser-warning': 'true',
+					...(options.headers || {}),
+				},
+			});
+		}
 	} catch (error) {
 		throw withNetworkHint(error);
 	}
@@ -187,9 +360,28 @@ export const request = async (path, options = {}) => {
 };
 
 export const authRequest = async (path, options = {}) => {
-	const { accessToken } = await readStoredTokens();
+	const { accessToken, refreshToken } = await readStoredTokens();
 
-	// Kiểm tra nếu body là FormData (không thể retry)
+	if (!accessToken && !refreshToken) {
+		throw createUnauthorizedError();
+	}
+
+	let tokenToUse = accessToken;
+	if (!tokenToUse || isJwtExpiredOrExpiringSoon(tokenToUse)) {
+		if (!refreshToken) {
+			await clearAuthTokens();
+			notifyAuthSessionExpired();
+			throw createUnauthorizedError();
+		}
+		const refreshed = await refreshIfNeeded();
+		tokenToUse = refreshed?.accessToken || null;
+	}
+
+	if (!tokenToUse) {
+		throw createUnauthorizedError();
+	}
+
+	// Kiểm tra nếu body là FormData (không thể retry sau khi gửi)
 	const isFormData = options.body instanceof FormData;
 
 	const doCall = async (token) => {
@@ -198,28 +390,25 @@ export const authRequest = async (path, options = {}) => {
 			...(options.headers || {}) 
 		};
 
-		// Nếu là FormData, xóa Content-Type và Accept headers
-		// Để fetch tự động set multipart/form-data với boundary
-		if (isFormData) {
-			delete headers['Content-Type'];
-			delete headers['content-type'];
-			delete headers.Accept;
-			delete headers.accept;
-		} else {
-			// Chỉ set Accept cho JSON requests
-			headers.Accept = 'application/json';
-		}
-
 		if (token) {
 			headers.Authorization = `Bearer ${token}`;
 		}
 
 		let response;
 		try {
-			response = await fetch(`${API_BASE_URL}${path}`, {
-				...options,
-				headers,
-			});
+			if (isFormData) {
+				delete headers['Content-Type'];
+				delete headers['content-type'];
+				delete headers.Accept;
+				delete headers.accept;
+				response = await sendFormDataXhr(`${API_BASE_URL}${path}`, options.method || 'POST', options.body, headers);
+			} else {
+				headers.Accept = 'application/json';
+				response = await fetch(`${API_BASE_URL}${path}`, {
+					...options,
+					headers,
+				});
+			}
 		} catch (error) {
 			throw withNetworkHint(error);
 		}
@@ -227,7 +416,7 @@ export const authRequest = async (path, options = {}) => {
 		return response;
 	};
 
-	let response = await doCall(accessToken);
+	let response = await doCall(tokenToUse);
 	if (response.status !== 401) {
 		return parseResponse(response);
 	}

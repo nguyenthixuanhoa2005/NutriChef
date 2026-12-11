@@ -3,19 +3,26 @@ import {
   ActivityIndicator,
   Alert,
   Image,
-  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
 import { Feather } from '@expo/vector-icons';
-import { AppBottomNav, AppHeader, AppAccountMenu } from '../components/AppChrome';
 import { authRequest } from '../services/client';
+import { getFriendlyErrorMessage } from '../utils/errorMessages';
+import {
+  AppButton,
+  AppCard,
+  AppInput,
+  COLORS,
+  FilterChips,
+  ScreenShell,
+  StatusBadge,
+  THEME,
+} from '../root';
 
 const EMPTY_FORM = {
   title: '',
@@ -40,29 +47,18 @@ const DIFFICULTY_OPTIONS = [
   { key: 'HARD', label: 'Khó' },
 ];
 
-const STATUS_MAP = {
-  PENDING: { label: 'Chờ duyệt', color: '#f59e0b' },
-  APPROVED: { label: 'Đã duyệt', color: '#16a34a' },
-  REJECTED: { label: 'Bị từ chối', color: '#ef4444' },
-};
-
 const toIngredientArray = (value) =>
   String(value || '')
     .split(/\n+/)
     .map((line) => String(line || '').trim())
     .filter(Boolean)
     .map((line) => {
-      // Regex pattern: "Name (Qty Unit)"
-      // Matches "Ingredient Name (100 g)" or "Ingredient (2)"
       const bracketRegex = /^(.*?)\s*\((.*?)\)$/;
       const match = line.match(bracketRegex);
 
       if (match) {
         const name = match[1].trim();
         const detail = match[2].trim();
-
-        // Try to separate number and unit from the content inside brackets
-        // e.g., "100g" -> 100 and "g"
         const unitRegex = /^(\d+(?:\.\d+)?)\s*(.*)$/;
         const unitMatch = detail.match(unitRegex);
 
@@ -74,11 +70,9 @@ const toIngredientArray = (value) =>
           };
         }
 
-        // If no number found, treat whole bracket content as unit/detail
         return { name, qty: null, unit: detail };
       }
 
-      // No brackets found, just use the whole line as name
       return { name: line, qty: null, unit: null };
     });
 
@@ -89,8 +83,6 @@ const toStepsArray = (value) =>
     .filter(Boolean)
     .map((content, index) => ({ step: index + 1, content }));
 
-const statusMeta = (status) => STATUS_MAP[String(status || '').toUpperCase()] || STATUS_MAP.PENDING;
-
 const validateSubmissionForm = (form) => {
   const nextErrors = {};
   const title = String(form.title || '').trim();
@@ -99,25 +91,11 @@ const validateSubmissionForm = (form) => {
   const calories = Number(form.totalCalories);
   const cookingTime = Number(form.cookingTime);
 
-  if (!title) {
-    nextErrors.title = 'Tên món là bắt buộc.';
-  }
-
-  if (!form.dishType) {
-    nextErrors.dishType = 'Vui lòng chọn loại món.';
-  }
-
-  if (!form.difficulty) {
-    nextErrors.difficulty = 'Vui lòng chọn độ khó.';
-  }
-
-  if (ingredients.length === 0) {
-    nextErrors.ingredientsText = 'Cần ít nhất 1 nguyên liệu.';
-  }
-
-  if (steps.length === 0) {
-    nextErrors.stepsText = 'Cần ít nhất 1 bước nấu.';
-  }
+  if (!title) nextErrors.title = 'Tên món là bắt buộc.';
+  if (!form.dishType) nextErrors.dishType = 'Vui lòng chọn loại món.';
+  if (!form.difficulty) nextErrors.difficulty = 'Vui lòng chọn độ khó.';
+  if (ingredients.length === 0) nextErrors.ingredientsText = 'Cần ít nhất 1 nguyên liệu.';
+  if (steps.length === 0) nextErrors.stepsText = 'Cần ít nhất 1 bước nấu.';
 
   if (!String(form.totalCalories || '').trim()) {
     nextErrors.totalCalories = 'Calories là bắt buộc.';
@@ -133,12 +111,12 @@ const validateSubmissionForm = (form) => {
 
   return nextErrors;
 };
+
 export default function RecipeSubmissionScreen({
   isGuest = false,
   user,
   usageCount,
   onLoginPress,
-  onSignupPress,
   onNavigateHome,
   onNavigateSuggest,
   onNavigateMeal,
@@ -154,10 +132,6 @@ export default function RecipeSubmissionScreen({
   const [submissions, setSubmissions] = useState([]);
   const [errors, setErrors] = useState({});
   const [selectedImage, setSelectedImage] = useState(null);
-  const [menuOpen, setMenuOpen] = useState(false);
-
-  const displayName = useMemo(() => user?.fullName || user?.name || 'Người dùng', [user]);
-  const displayEmail = useMemo(() => user?.email || 'user@nutrichef.app', [user]);
 
   const ingredientCount = useMemo(() => toIngredientArray(form.ingredientsText).length, [form.ingredientsText]);
   const stepsCount = useMemo(() => toStepsArray(form.stepsText).length, [form.stepsText]);
@@ -173,7 +147,7 @@ export default function RecipeSubmissionScreen({
       const data = await authRequest('/api/recipes/submissions/me');
       setSubmissions(Array.isArray(data?.submissions) ? data.submissions : []);
     } catch (error) {
-      Alert.alert('Lỗi tải trạng thái', error.message || 'Không thể tải danh sách công thức đã gửi.');
+      Alert.alert('Thông báo', getFriendlyErrorMessage(error, 'Không thể tải danh sách công thức đã gửi.'));
     } finally {
       setLoadingList(false);
     }
@@ -192,10 +166,6 @@ export default function RecipeSubmissionScreen({
       return;
     }
 
-    const title = form.title.trim();
-    const ingredients = toIngredientArray(form.ingredientsText);
-    const steps = toStepsArray(form.stepsText);
-
     const nextErrors = validateSubmissionForm(form);
     if (Object.keys(nextErrors).length > 0) {
       setErrors(nextErrors);
@@ -206,10 +176,10 @@ export default function RecipeSubmissionScreen({
     setErrors({});
 
     const payload = new FormData();
-    payload.append('title', title);
+    payload.append('title', form.title.trim());
     payload.append('description', form.description.trim() || '');
-    payload.append('ingredients_json', JSON.stringify(ingredients));
-    payload.append('steps_json', JSON.stringify(steps));
+    payload.append('ingredients_json', JSON.stringify(toIngredientArray(form.ingredientsText)));
+    payload.append('steps_json', JSON.stringify(toStepsArray(form.stepsText)));
     payload.append('dish_type', form.dishType);
     payload.append('cooking_time', String(Number(form.cookingTime)));
     payload.append('total_calories', String(Number(form.totalCalories)));
@@ -236,7 +206,7 @@ export default function RecipeSubmissionScreen({
       setSelectedImage(null);
       await fetchMySubmissions();
     } catch (error) {
-      Alert.alert('Lỗi gửi công thức', error.message || 'Không thể gửi công thức.');
+      Alert.alert('Không thể gửi công thức', getFriendlyErrorMessage(error, 'Không thể gửi công thức lúc này. Vui lòng thử lại.'));
     } finally {
       setSubmitting(false);
     }
@@ -251,7 +221,7 @@ export default function RecipeSubmissionScreen({
       }
 
       const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ImagePicker.MediaTypeOptions.Images,
+        mediaTypes: ['images'],
         allowsEditing: true,
         aspect: [4, 3],
         quality: 0.8,
@@ -263,34 +233,37 @@ export default function RecipeSubmissionScreen({
 
       setSelectedImage(result.assets[0]);
     } catch (error) {
-      Alert.alert('Không thể chọn ảnh', error.message || 'Vui lòng thử lại.');
+      Alert.alert('Không thể chọn ảnh', getFriendlyErrorMessage(error, 'Vui lòng thử lại.'));
     }
   };
 
   return (
-    <SafeAreaView style={styles.screen} edges={['top', 'bottom']}>
-      <AppHeader
-        user={user}
-        onUpgradePress={onNavigateUpgrade}
-        onLoginPress={onLoginPress}
-        onSignupPress={onLoginPress}
-        isGuest={isGuest}
-        onAccountPress={() => setMenuOpen(true)}
-      />
-
-      <AppAccountMenu 
-        visible={menuOpen}
-        onClose={() => setMenuOpen(false)}
-        user={user}
-        onAchievementPress={onAchievementPress}
-        onLogout={onRequestLogout}
-      />
-
+    <ScreenShell
+      role="user"
+      activeKey="recipes"
+      isGuest={isGuest}
+      user={user}
+      usageCount={usageCount}
+      showBottomNav={!isGuest}
+      onLoginPress={onLoginPress}
+      onSignupPress={onLoginPress}
+      onUpgradePress={onNavigateUpgrade}
+      onLogout={onRequestLogout}
+      onAchievementPress={onAchievementPress}
+      navHandlers={{
+        home: onNavigateHome,
+        suggest: onNavigateSuggest,
+        menu: onNavigateMeal,
+        favorites: onNavigateFavorites,
+        upgrade: onNavigateUpgrade,
+        shopping: onNavigateShopping,
+      }}
+    >
       <ScrollView contentContainerStyle={styles.container}>
-        <View style={styles.card}>
+        <AppCard style={styles.card}>
           <View style={styles.heroRow}>
             <View style={styles.heroIcon}>
-              <Feather name="edit-3" size={18} color="#f97316" />
+              <Feather name="edit-3" size={18} color={COLORS.primary} />
             </View>
             <View style={styles.heroTextWrap}>
               <Text style={styles.title}>Đóng góp công thức</Text>
@@ -298,95 +271,89 @@ export default function RecipeSubmissionScreen({
             </View>
           </View>
 
-          <Text style={styles.fieldTitle}>Tên món <Text style={styles.requiredMark}>*</Text></Text>
-          <TextInput
+          <AppInput
+            label="Tên món"
+            required
             value={form.title}
             onChangeText={(v) => {
               setForm((c) => ({ ...c, title: v }));
               setErrors((prev) => ({ ...prev, title: null }));
             }}
             placeholder="Tên công thức"
-            style={[styles.input, errors.title && styles.inputError]}
+            error={Boolean(errors.title)}
+            errorText={errors.title}
+            containerStyle={styles.fieldGap}
           />
-          {errors.title ? <Text style={styles.fieldError}>{errors.title}</Text> : null}
 
-          <Text style={styles.fieldTitle}>Mô tả</Text>
-          <TextInput
+          <AppInput
+            label="Mô tả"
             value={form.description}
             onChangeText={(v) => setForm((c) => ({ ...c, description: v }))}
             placeholder="Mô tả ngắn"
-            style={[styles.input, styles.textArea]}
             multiline
+            containerStyle={styles.fieldGap}
           />
 
-          <Text style={styles.fieldTitle}>Loại món <Text style={styles.requiredMark}>*</Text></Text>
-          <View style={styles.optionRow}>
-            {DISH_TYPE_OPTIONS.map((item) => {
-              const active = form.dishType === item.key;
-              return (
-                <Pressable
-                  key={item.key}
-                  onPress={() => {
-                    setForm((c) => ({ ...c, dishType: item.key }));
-                    setErrors((prev) => ({ ...prev, dishType: null }));
-                  }}
-                  style={[styles.optionChip, active && styles.optionChipActive]}
-                >
-                  <Text style={[styles.optionChipText, active && styles.optionChipTextActive]}>{item.label}</Text>
-                </Pressable>
-              );
-            })}
-          </View>
+          <Text style={styles.fieldTitle}>
+            Loại món <Text style={styles.requiredMark}>*</Text>
+          </Text>
+          <FilterChips
+            options={DISH_TYPE_OPTIONS}
+            selectedKey={form.dishType}
+            onSelect={(key) => {
+              setForm((c) => ({ ...c, dishType: key }));
+              setErrors((prev) => ({ ...prev, dishType: null }));
+            }}
+          />
           {errors.dishType ? <Text style={styles.fieldError}>{errors.dishType}</Text> : null}
 
-          <Text style={styles.fieldTitle}>Độ khó <Text style={styles.requiredMark}>*</Text></Text>
-          <View style={styles.optionRow}>
-            {DIFFICULTY_OPTIONS.map((item) => {
-              const active = form.difficulty === item.key;
-              return (
-                <Pressable
-                  key={item.key}
-                  onPress={() => {
-                    setForm((c) => ({ ...c, difficulty: item.key }));
-                    setErrors((prev) => ({ ...prev, difficulty: null }));
-                  }}
-                  style={[styles.optionChip, active && styles.optionChipActive]}
-                >
-                  <Text style={[styles.optionChipText, active && styles.optionChipTextActive]}>{item.label}</Text>
-                </Pressable>
-              );
-            })}
-          </View>
+          <Text style={styles.fieldTitle}>
+            Độ khó <Text style={styles.requiredMark}>*</Text>
+          </Text>
+          <FilterChips
+            options={DIFFICULTY_OPTIONS}
+            selectedKey={form.difficulty}
+            onSelect={(key) => {
+              setForm((c) => ({ ...c, difficulty: key }));
+              setErrors((prev) => ({ ...prev, difficulty: null }));
+            }}
+          />
           {errors.difficulty ? <Text style={styles.fieldError}>{errors.difficulty}</Text> : null}
 
-          <Text style={styles.fieldTitle}>Nguyên liệu <Text style={styles.requiredMark}>*</Text></Text>
-          <TextInput
+          <AppInput
+            label="Nguyên liệu"
+            required
             value={form.ingredientsText}
             onChangeText={(v) => {
               setForm((c) => ({ ...c, ingredientsText: v }));
               setErrors((prev) => ({ ...prev, ingredientsText: null }));
             }}
             placeholder="Nguyên liệu (mỗi dòng 1 nguyên liệu)"
-            style={[styles.input, styles.textArea, errors.ingredientsText && styles.inputError]}
             multiline
+            error={Boolean(errors.ingredientsText)}
+            errorText={errors.ingredientsText}
+            containerStyle={styles.fieldGap}
           />
-          {errors.ingredientsText ? <Text style={styles.fieldError}>{errors.ingredientsText}</Text> : null}
 
-          <Text style={styles.fieldTitle}>Các bước nấu <Text style={styles.requiredMark}>*</Text></Text>
-          <TextInput
+          <AppInput
+            label="Các bước nấu"
+            required
             value={form.stepsText}
             onChangeText={(v) => {
               setForm((c) => ({ ...c, stepsText: v }));
               setErrors((prev) => ({ ...prev, stepsText: null }));
             }}
             placeholder="Các bước nấu (mỗi dòng 1 bước)"
-            style={[styles.input, styles.textArea, errors.stepsText && styles.inputError]}
             multiline
+            error={Boolean(errors.stepsText)}
+            errorText={errors.stepsText}
+            containerStyle={styles.fieldGap}
           />
-          {errors.stepsText ? <Text style={styles.fieldError}>{errors.stepsText}</Text> : null}
 
           <View style={styles.row}>
-            <TextInput
+            <AppInput
+              label="Calories"
+              required
               value={form.totalCalories}
               onChangeText={(v) => {
                 setForm((c) => ({ ...c, totalCalories: v.replace(/[^0-9]/g, '') }));
@@ -394,9 +361,13 @@ export default function RecipeSubmissionScreen({
               }}
               placeholder="Calories *"
               keyboardType="number-pad"
-              style={[styles.input, styles.halfInput, errors.totalCalories && styles.inputError]}
+              error={Boolean(errors.totalCalories)}
+              errorText={errors.totalCalories}
+              containerStyle={styles.halfInput}
             />
-            <TextInput
+            <AppInput
+              label="Phút nấu"
+              required
               value={form.cookingTime}
               onChangeText={(v) => {
                 setForm((c) => ({ ...c, cookingTime: v.replace(/[^0-9]/g, '') }));
@@ -404,16 +375,15 @@ export default function RecipeSubmissionScreen({
               }}
               placeholder="Phút nấu *"
               keyboardType="number-pad"
-              style={[styles.input, styles.halfInput, errors.cookingTime && styles.inputError]}
+              error={Boolean(errors.cookingTime)}
+              errorText={errors.cookingTime}
+              containerStyle={styles.halfInput}
             />
           </View>
-          {(errors.totalCalories || errors.cookingTime) ? (
-            <Text style={styles.fieldError}>{errors.totalCalories || errors.cookingTime}</Text>
-          ) : null}
 
           <Text style={styles.fieldTitle}>Ảnh món (tuỳ chọn)</Text>
           <Pressable style={styles.imagePickerButton} onPress={pickRecipeImage}>
-            <Feather name="image" size={16} color="#2563eb" />
+            <Feather name="image" size={16} color={COLORS.blueDark} />
             <Text style={styles.imagePickerText}>{selectedImage?.fileName || 'Chọn ảnh từ thư viện'}</Text>
           </Pressable>
           {selectedImage?.uri ? <Image source={{ uri: selectedImage.uri }} style={styles.previewImage} /> : null}
@@ -423,84 +393,43 @@ export default function RecipeSubmissionScreen({
             <Text style={styles.helper}>Bước nấu: {stepsCount} dòng</Text>
           </View>
 
-          <Pressable style={[styles.submitButton, submitting && styles.disabled]} onPress={submitRecipe} disabled={submitting}>
-            {submitting ? <ActivityIndicator color="#fff" size="small" /> : <Text style={styles.submitText}>Gửi admin duyệt</Text>}
-          </Pressable>
-        </View>
+          <AppButton
+            title="Gửi admin duyệt"
+            onPress={submitRecipe}
+            loading={submitting}
+            fullWidth
+          />
+        </AppCard>
 
-        <View style={styles.card}>
+        <AppCard style={styles.card}>
           <Text style={styles.title}>Trạng thái công thức đã gửi</Text>
           {loadingList ? (
-            <ActivityIndicator size="small" color="#f97316" />
+            <ActivityIndicator size="small" color={COLORS.primary} />
           ) : submissions.length === 0 ? (
             <Text style={styles.emptyText}>Bạn chưa gửi công thức nào.</Text>
           ) : (
-            submissions.map((item) => {
-              const meta = statusMeta(item.status);
-              return (
-                <View key={item.submission_id} style={styles.statusItem}>
-                  <View style={styles.statusHeader}>
-                    <Text style={styles.statusTitle}>{item.title}</Text>
-                    <Text style={[styles.statusBadge, { color: meta.color }]}>{meta.label}</Text>
-                  </View>
-                  <Text style={styles.statusMeta}>Calories: {Number(item.total_calories) || 0} • {item.cooking_time || '--'} phút</Text>
-                  {String(item.status).toUpperCase() === 'REJECTED' && item.reject_reason ? (
-                    <Text style={styles.rejectText}>Lý do từ chối: {item.reject_reason}</Text>
-                  ) : null}
+            submissions.map((item) => (
+              <View key={item.submission_id} style={styles.statusItem}>
+                <View style={styles.statusHeader}>
+                  <Text style={styles.statusTitle}>{item.title}</Text>
+                  <StatusBadge status={item.status} size="sm" />
                 </View>
-              );
-            })
+                <Text style={styles.statusMeta}>
+                  Calories: {Number(item.total_calories) || 0} • {item.cooking_time || '--'} phút
+                </Text>
+                {String(item.status).toUpperCase() === 'REJECTED' && item.reject_reason ? (
+                  <Text style={styles.rejectText}>Lý do từ chối: {item.reject_reason}</Text>
+                ) : null}
+              </View>
+            ))
           )}
-        </View>
+        </AppCard>
       </ScrollView>
-
-      {!isGuest ? (
-        <AppBottomNav
-          role="user"
-          activeKey="recipes"
-          user={user}
-          usageCount={usageCount}
-          onTabPress={(tabKey) => {
-            if (tabKey === 'home') {
-              onNavigateHome?.();
-              return;
-            }
-
-            if (tabKey === 'suggest') {
-              onNavigateSuggest?.();
-              return;
-            }
-
-            if (tabKey === 'menu') {
-              onNavigateMeal?.();
-              return;
-            }
-            if (tabKey === 'favorites') {
-              onNavigateFavorites?.();
-              return;
-            }
-
-            if (tabKey === 'upgrade') {
-              onNavigateUpgrade?.();
-              return;
-            }
-
-            if (tabKey === 'shopping') {
-              onNavigateShopping?.();
-              return;
-            }
-          }}
-        />
-      ) : null}
-    </SafeAreaView>
+    </ScreenShell>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: {
-    flex: 1,
-    backgroundColor: '#eef1f5',
-  },
   container: {
     paddingHorizontal: 14,
     paddingTop: 12,
@@ -508,11 +437,6 @@ const styles = StyleSheet.create({
     paddingBottom: 28,
   },
   card: {
-    backgroundColor: '#fff',
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: '#e5e7eb',
-    padding: 14,
     gap: 10,
   },
   heroRow: {
@@ -523,10 +447,10 @@ const styles = StyleSheet.create({
   heroIcon: {
     width: 36,
     height: 36,
-    borderRadius: 10,
+    borderRadius: THEME.radius.sm,
     borderWidth: 1,
-    borderColor: '#fed7aa',
-    backgroundColor: '#fff7ed',
+    borderColor: COLORS.primaryBorder,
+    backgroundColor: COLORS.primarySoft,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -536,71 +460,29 @@ const styles = StyleSheet.create({
   title: {
     fontSize: 18,
     fontWeight: '700',
-    color: '#111827',
+    color: COLORS.text,
   },
   subTitle: {
-    color: '#6b7280',
+    color: COLORS.textSubtle,
     fontSize: 13,
-    marginTop: 5,
+    marginTop: 4,
+  },
+  fieldGap: {
+    marginBottom: 4,
   },
   fieldTitle: {
     marginTop: 2,
-    color: '#334155',
-    fontSize: 13,
+    color: COLORS.textBody,
+    fontSize: 13.5,
     fontWeight: '700',
   },
   requiredMark: {
-    color: '#dc2626',
-  },
-  input: {
-    borderWidth: 1,
-    borderColor: '#d1d5db',
-    borderRadius: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 9,
-    fontSize: 14,
-    backgroundColor: '#fff',
-  },
-  inputError: {
-    borderColor: '#ef4444',
+    color: COLORS.dangerDark,
   },
   fieldError: {
-    color: '#b91c1c',
+    color: COLORS.dangerDeep,
     fontSize: 12,
-    marginTop: -4,
-    marginBottom: 2,
     fontWeight: '600',
-  },
-  optionRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  optionChip: {
-    borderRadius: 999,
-    borderWidth: 1,
-    borderColor: '#e5e7eb',
-    backgroundColor: '#fff',
-    paddingHorizontal: 12,
-    minHeight: 34,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  optionChipActive: {
-    borderColor: '#fdba74',
-    backgroundColor: '#fff7ed',
-  },
-  optionChipText: {
-    color: '#6b7280',
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  optionChipTextActive: {
-    color: '#c2410c',
-  },
-  textArea: {
-    minHeight: 78,
-    textAlignVertical: 'top',
   },
   row: {
     flexDirection: 'row',
@@ -608,9 +490,10 @@ const styles = StyleSheet.create({
   },
   halfInput: {
     flex: 1,
+    marginBottom: 4,
   },
   helper: {
-    color: '#6b7280',
+    color: COLORS.textSubtle,
     fontSize: 12,
   },
   helperRow: {
@@ -619,17 +502,17 @@ const styles = StyleSheet.create({
   },
   imagePickerButton: {
     minHeight: 40,
-    borderRadius: 10,
+    borderRadius: THEME.radius.sm,
     borderWidth: 1,
-    borderColor: '#bfdbfe',
-    backgroundColor: '#eff6ff',
+    borderColor: COLORS.infoBorderSoft,
+    backgroundColor: COLORS.blueSoft,
     paddingHorizontal: 12,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
   },
   imagePickerText: {
-    color: '#1d4ed8',
+    color: COLORS.blueDark,
     fontWeight: '700',
     fontSize: 13,
     flex: 1,
@@ -639,31 +522,16 @@ const styles = StyleSheet.create({
     height: 170,
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: '#e5e7eb',
-    backgroundColor: '#f8fafc',
-  },
-  submitButton: {
-    minHeight: 44,
-    borderRadius: 10,
-    backgroundColor: '#f97316',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  submitText: {
-    color: '#fff',
-    fontWeight: '700',
-    fontSize: 15,
-  },
-  disabled: {
-    opacity: 0.65,
+    borderColor: COLORS.divider,
+    backgroundColor: COLORS.background,
   },
   emptyText: {
-    color: '#6b7280',
+    color: COLORS.textSubtle,
   },
   statusItem: {
     borderWidth: 1,
-    borderColor: '#e5e7eb',
-    borderRadius: 10,
+    borderColor: COLORS.divider,
+    borderRadius: THEME.radius.sm,
     padding: 10,
     gap: 4,
   },
@@ -676,18 +544,14 @@ const styles = StyleSheet.create({
   statusTitle: {
     flex: 1,
     fontWeight: '700',
-    color: '#111827',
-  },
-  statusBadge: {
-    fontWeight: '700',
-    fontSize: 12,
+    color: COLORS.text,
   },
   statusMeta: {
-    color: '#6b7280',
+    color: COLORS.textSubtle,
     fontSize: 12,
   },
   rejectText: {
-    color: '#b91c1c',
+    color: COLORS.dangerDeep,
     fontSize: 12,
     fontWeight: '600',
   },

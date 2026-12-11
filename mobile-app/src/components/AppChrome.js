@@ -1,66 +1,25 @@
 import React from 'react';
-import { Pressable, StyleSheet, Text, View, ScrollView } from 'react-native';
+import { Image, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Feather, Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
+import { COLORS, THEME } from '../constants/theme';
+
+const BRAND_LOGO = require('../../assets/splash-icon.png');
 
 const USER_NAV_ITEMS = [
-  {
-    key: 'home',
-    label: 'Trang chủ',
-    icon: { family: Feather, name: 'home' },
-  },
-  {
-    key: 'suggest',
-    label: 'Gợi ý',
-    icon: { family: MaterialCommunityIcons, name: 'creation-outline' },
-  },
-  {
-    key: 'menu',
-    label: 'Mâm cơm',
-    icon: { family: MaterialCommunityIcons, name: 'silverware-fork-knife' },
-  },
-  {
-    key: 'shopping',
-    label: 'Giỏ',
-    icon: { family: MaterialCommunityIcons, name: 'cart-outline' },
-  },
-  {
-    key: 'recipes',
-    label: 'Công thức',
-    icon: { family: Ionicons, name: 'book-outline' },
-  },
-  {
-    key: 'favorites',
-    label: 'Yêu thích',
-    icon: { family: Feather, name: 'heart' },
-  },
+  { key: 'home', label: 'Trang chủ', icon: { family: Feather, name: 'home' } },
+  { key: 'suggest', label: 'Gợi ý', icon: { family: MaterialCommunityIcons, name: 'creation-outline' } },
+  { key: 'menu', label: 'Mâm cơm', icon: { family: MaterialCommunityIcons, name: 'silverware-fork-knife' } },
+  { key: 'shopping', label: 'Giỏ', icon: { family: MaterialCommunityIcons, name: 'cart-outline' } },
+  { key: 'recipes', label: 'Công thức', icon: { family: Ionicons, name: 'book-outline' } },
+  { key: 'favorites', label: 'Yêu thích', icon: { family: Feather, name: 'heart' } },
 ];
 
 const ADMIN_NAV_ITEMS = [
-  {
-    key: 'overview',
-    label: 'Tổng quan',
-    icon: { family: Feather, name: 'home' },
-  },
-  {
-    key: 'users',
-    label: 'Người dùng',
-    icon: { family: Feather, name: 'users' },
-  },
-  {
-    key: 'recipes',
-    label: 'Công thức',
-    icon: { family: Ionicons, name: 'book-outline' },
-  },
-  {
-    key: 'ingredients',
-    label: 'Nguyên liệu',
-    icon: { family: MaterialCommunityIcons, name: 'cube-outline' },
-  },
-  {
-    key: 'transactions',
-    label: 'Giao dịch',
-    icon: { family: MaterialCommunityIcons, name: 'swap-horizontal' },
-  },
+  { key: 'overview', label: 'Tổng quan', icon: { family: Feather, name: 'home' } },
+  { key: 'users', label: 'Người dùng', icon: { family: Feather, name: 'users' } },
+  { key: 'recipes', label: 'Công thức', icon: { family: Ionicons, name: 'book-outline' } },
+  { key: 'ingredients', label: 'Nguyên liệu', icon: { family: MaterialCommunityIcons, name: 'cube-outline' } },
+  { key: 'transactions', label: 'Giao dịch', icon: { family: MaterialCommunityIcons, name: 'swap-horizontal' } },
 ];
 
 const NavIcon = ({ family: IconComponent, name, color, size }) => (
@@ -75,8 +34,8 @@ export function AppHeader({
   user,
   onUpgradePress,
 }) {
-  const isAdmin = 
-    user?.role?.toLowerCase() === 'admin' || 
+  const isAdmin =
+    user?.role?.toLowerCase() === 'admin' ||
     user?.primaryRole?.toLowerCase() === 'admin';
   const premiumData = user?.premium;
   const isPremiumActive =
@@ -86,9 +45,7 @@ export function AppHeader({
     <View style={styles.headerWrap}>
       <View style={styles.headerBar}>
         <View style={styles.brandWrap}>
-          <View style={styles.brandIcon}>
-            <MaterialCommunityIcons name="chef-hat" size={22} color="#ffffff" />
-          </View>
+          <Image source={BRAND_LOGO} style={styles.brandLogoImage} resizeMode="contain" />
           <Text style={styles.brandText}>NutriChef</Text>
         </View>
 
@@ -105,12 +62,12 @@ export function AppHeader({
           <View style={styles.authenticatedActions}>
             {isAdmin ? (
               <View style={[styles.upgradeBadge, styles.adminBadge]}>
-                <Feather name="shield" size={14} color="#0ea5e9" />
+                <Feather name="shield" size={14} color={COLORS.info} />
                 <Text style={[styles.upgradeText, styles.adminText]}>Quản trị viên</Text>
               </View>
             ) : (
               <Pressable style={styles.upgradeBadge} onPress={onUpgradePress}>
-                <MaterialCommunityIcons name="crown" size={16} color="#f59e0b" />
+                <MaterialCommunityIcons name="crown" size={16} color={COLORS.warning} />
                 <Text style={styles.upgradeText}>
                   {isPremiumActive ? premiumData.planName : 'Nâng cấp Premium'}
                 </Text>
@@ -118,7 +75,7 @@ export function AppHeader({
             )}
 
             <Pressable style={styles.avatarBubble} onPress={onAccountPress}>
-              <Feather name="user" size={18} color="#ffffff" />
+              <Feather name="user" size={18} color={COLORS.white} />
             </Pressable>
           </View>
         )}
@@ -127,25 +84,18 @@ export function AppHeader({
   );
 }
 
-import { Modal } from 'react-native';
-
-export function AppAccountMenu({ 
-  visible, 
-  onClose, 
-  user, 
+export function AppAccountMenu({
+  visible,
+  onClose,
+  user,
   onLogout,
-  onAchievementPress
+  onAchievementPress,
 }) {
   const displayName = user?.fullName || user?.name || 'Người dùng';
   const displayEmail = user?.email || 'user@nutrichef.app';
 
   return (
-    <Modal
-      visible={visible}
-      transparent
-      animationType="fade"
-      onRequestClose={onClose}
-    >
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
       <Pressable style={styles.menuBackdrop} onPress={onClose}>
         <View style={styles.menuPopup}>
           <View style={styles.menuHeader}>
@@ -153,7 +103,7 @@ export function AppAccountMenu({
             <Text style={styles.menuEmail}>{displayEmail}</Text>
           </View>
 
-          {onAchievementPress && (
+          {onAchievementPress ? (
             <Pressable
               style={styles.menuRow}
               onPress={() => {
@@ -162,14 +112,13 @@ export function AppAccountMenu({
               }}
             >
               <View style={styles.menuIconWrap}>
-                <Feather name="award" size={18} color="#f97316" />
+                <Feather name="award" size={18} color={COLORS.primary} />
               </View>
               <Text style={styles.menuText}>Thành tựu</Text>
             </Pressable>
-          )}
+          ) : null}
 
           <Pressable
-
             style={styles.menuRow}
             onPress={() => {
               onClose();
@@ -177,7 +126,7 @@ export function AppAccountMenu({
             }}
           >
             <View style={styles.menuIconWrap}>
-              <Feather name="log-out" size={18} color="#ef4444" />
+              <Feather name="log-out" size={18} color={COLORS.danger} />
             </View>
             <Text style={styles.menuTextDanger}>Đăng xuất</Text>
           </Pressable>
@@ -199,9 +148,8 @@ export function AppBottomNav({ activeKey = 'home', onTabPress, role = 'user', us
       <View style={[styles.bottomNavBar, isUserRole && styles.bottomNavBarUser]}>
         {navItems.map((item) => {
           const active = item.key === activeKey;
-          const iconColor = active ? '#ffffff' : '#4b5563';
-          const iconSize = 23;
-          
+          const iconColor = active ? COLORS.white : COLORS.textMuted;
+
           let showLimitCrown = false;
           if (role !== 'admin') {
             if (item.key === 'suggest') {
@@ -218,14 +166,21 @@ export function AppBottomNav({ activeKey = 'home', onTabPress, role = 'user', us
               style={[styles.navItem, isUserRole && styles.navItemUser]}
             >
               <View style={[styles.navIconBubble, active && styles.navIconBubbleActive]}>
-                <NavIcon {...item.icon} size={iconSize} color={iconColor} />
-                {showLimitCrown && (
+                <NavIcon {...item.icon} size={20} color={iconColor} />
+                {showLimitCrown ? (
                   <View style={styles.navLimitCrown}>
-                    <MaterialCommunityIcons name="crown" size={10} color="#f59e0b" />
+                    <MaterialCommunityIcons name="crown" size={10} color={COLORS.warning} />
                   </View>
-                )}
+                ) : null}
               </View>
-              <Text numberOfLines={2} style={[styles.navLabel, active && styles.navLabelActive]}>{item.label}</Text>
+              <Text
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.82}
+                style={[styles.navLabel, active && styles.navLabelActive]}
+              >
+                {item.label}
+              </Text>
             </Pressable>
           );
         })}
@@ -237,15 +192,9 @@ export function AppBottomNav({ activeKey = 'home', onTabPress, role = 'user', us
 const styles = StyleSheet.create({
   headerWrap: {
     width: '100%',
-    backgroundColor: '#fff7ed',
+    backgroundColor: COLORS.primarySoft,
     borderBottomWidth: 1,
-    borderBottomColor: '#fed7aa',
-    paddingHorizontal: 0,
-    paddingTop: 0,
-    paddingBottom: 0,
-    marginTop: 0,
-    borderTopLeftRadius: 0,
-    borderTopRightRadius: 0,
+    borderBottomColor: COLORS.primaryBorder,
   },
   headerBar: {
     width: '100%',
@@ -255,138 +204,123 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
-    paddingVertical: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
   },
   brandWrap: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
     flexShrink: 1,
-    marginLeft: 4,
   },
-  brandIcon: {
-    width: 42,
-    height: 42,
-    borderRadius: 14,
-    backgroundColor: '#f97316',
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#f97316',
-    shadowOpacity: 0.22,
-    shadowOffset: { width: 0, height: 8 },
-    shadowRadius: 14,
-    elevation: 3,
+  brandLogoImage: {
+    width: 40,
+    height: 40,
+    borderRadius: THEME.radius.sm,
   },
   brandText: {
-    fontSize: 20,
+    fontSize: 19,
+    fontFamily: THEME.fonts.bold,
     fontWeight: '700',
-    color: '#f97316',
+    color: COLORS.primary,
   },
   headerActions: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
     marginLeft: 8,
-    marginRight: 4,
   },
   authenticatedActions: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
     marginLeft: 8,
-    marginRight: 4,
   },
   upgradeBadge: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#fffbeb',
+    backgroundColor: COLORS.warningSoft,
     paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: '#fde68a',
-    gap: 6,
+    borderColor: COLORS.warningBorder,
+    gap: 5,
+    maxWidth: 165,
   },
   upgradeText: {
-    fontSize: 13,
+    fontSize: 12.5,
+    fontFamily: THEME.fonts.bold,
     fontWeight: '700',
-    color: '#b45309',
+    color: COLORS.warningDark,
   },
   adminBadge: {
-    backgroundColor: '#f0f9ff',
-    borderColor: '#bae6fd',
+    backgroundColor: COLORS.infoSoft,
+    borderColor: COLORS.infoBorder,
   },
   adminText: {
-    color: '#0369a1',
+    color: COLORS.infoDark,
   },
   avatarBubble: {
     width: 36,
     height: 36,
     borderRadius: 18,
-    backgroundColor: '#f97316',
+    backgroundColor: COLORS.primary,
     alignItems: 'center',
     justifyContent: 'center',
   },
   ghostButton: {
     minHeight: 36,
-    paddingHorizontal: 8,
+    paddingHorizontal: 10,
     alignItems: 'center',
     justifyContent: 'center',
   },
   ghostButtonText: {
     fontSize: 14,
-    fontWeight: '500',
-    color: '#374151',
+    fontFamily: THEME.fonts.medium,
+    fontWeight: '600',
+    color: COLORS.textSecondary,
   },
   primaryButton: {
     minHeight: 36,
-    paddingHorizontal: 10,
-    borderRadius: 10,
-    backgroundColor: '#f97316',
+    paddingHorizontal: 12,
+    borderRadius: THEME.radius.sm,
+    backgroundColor: COLORS.primary,
     alignItems: 'center',
     justifyContent: 'center',
-    shadowColor: '#f97316',
-    shadowOpacity: 0.2,
-    shadowOffset: { width: 0, height: 6 },
-    shadowRadius: 10,
-    elevation: 2,
+    ...THEME.shadow.accent,
   },
   primaryButtonText: {
-    color: '#ffffff',
+    color: COLORS.white,
     fontSize: 14,
+    fontFamily: THEME.fonts.bold,
     fontWeight: '700',
   },
   bottomNavWrap: {
     width: '100%',
-    backgroundColor: '#ffffff',
+    backgroundColor: COLORS.surface,
     borderTopWidth: 1,
-    borderTopColor: '#e5e7eb',
-    paddingTop: 0,
-    paddingBottom: 0,
-    paddingHorizontal: 6,
+    borderTopColor: COLORS.border,
+    paddingHorizontal: 4,
   },
   bottomNavWrapUser: {
-    paddingTop: 0,
-    paddingBottom: 0,
+    paddingTop: 2,
+    paddingBottom: 2,
   },
   bottomNavBar: {
     width: '100%',
     maxWidth: 980,
     alignSelf: 'center',
-    minHeight: 76,
+    minHeight: 64,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: '#ffffff',
-    borderRadius: 0,
-    paddingHorizontal: 4,
-    paddingTop: 2,
-    paddingBottom: 2,
+    backgroundColor: COLORS.surface,
+    paddingHorizontal: 2,
+    paddingVertical: 4,
   },
   bottomNavBarUser: {
-    minHeight: 76,
-    paddingTop: 0,
-    paddingBottom: 0,
+    minHeight: 64,
   },
   navItem: {
     flex: 1,
@@ -399,40 +333,43 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
   },
   navIconBubble: {
-    width: 52,
-    height: 42,
-    borderRadius: 14,
+    width: 44,
+    height: 34,
+    borderRadius: 12,
     backgroundColor: 'transparent',
     alignItems: 'center',
     justifyContent: 'center',
   },
   navIconBubbleActive: {
-    backgroundColor: '#f97316',
+    backgroundColor: COLORS.primary,
   },
   navLimitCrown: {
     position: 'absolute',
-    top: -4,
-    right: -4,
-    backgroundColor: '#fffbeb',
-    borderRadius: 8,
+    top: -3,
+    right: -3,
+    backgroundColor: COLORS.warningSoft,
+    borderRadius: THEME.radius.xs,
     borderWidth: 1,
-    borderColor: '#fde68a',
+    borderColor: COLORS.warningBorder,
     padding: 1,
   },
   navLabel: {
-    marginTop: 4,
-    fontSize: 11,
+    marginTop: 3,
+    fontSize: 10.5,
     lineHeight: 13,
+    fontFamily: THEME.fonts.medium,
     fontWeight: '600',
-    color: '#4b5563',
+    color: COLORS.textMuted,
     textAlign: 'center',
   },
   navLabelActive: {
-    color: '#f97316',
+    color: COLORS.primary,
+    fontFamily: THEME.fonts.bold,
+    fontWeight: '700',
   },
   menuBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(17, 24, 39, 0.25)',
+    backgroundColor: COLORS.backdropLight,
     justifyContent: 'flex-start',
   },
   menuPopup: {
@@ -440,33 +377,29 @@ const styles = StyleSheet.create({
     marginRight: 14,
     alignSelf: 'flex-end',
     width: 260,
-    borderRadius: 14,
-    backgroundColor: '#ffffff',
+    borderRadius: THEME.radius.md,
+    backgroundColor: COLORS.surface,
     borderWidth: 1,
-    borderColor: '#e5e7eb',
-    shadowColor: '#111827',
-    shadowOpacity: 0.15,
-    shadowOffset: { width: 0, height: 10 },
-    shadowRadius: 18,
-    elevation: 10,
+    borderColor: COLORS.divider,
+    ...THEME.shadow.elevated,
     overflow: 'hidden',
   },
   menuHeader: {
-    backgroundColor: '#fff7ed',
+    backgroundColor: COLORS.primarySoft,
     borderBottomWidth: 1,
-    borderBottomColor: '#fed7aa',
+    borderBottomColor: COLORS.primaryBorder,
     paddingHorizontal: 14,
     paddingVertical: 12,
   },
   menuName: {
     fontSize: 16,
     fontWeight: '700',
-    color: '#111827',
+    color: COLORS.text,
   },
   menuEmail: {
     marginTop: 2,
     fontSize: 13,
-    color: '#6b7280',
+    color: COLORS.textSubtle,
   },
   menuRow: {
     flexDirection: 'row',
@@ -478,161 +411,19 @@ const styles = StyleSheet.create({
   menuIconWrap: {
     width: 30,
     height: 30,
-    borderRadius: 8,
-    backgroundColor: '#f3f4f6',
+    borderRadius: THEME.radius.xs,
+    backgroundColor: COLORS.surfaceSubtle,
     alignItems: 'center',
     justifyContent: 'center',
   },
   menuText: {
     fontSize: 14,
     fontWeight: '600',
-    color: '#374151',
+    color: COLORS.textBody,
   },
   menuTextDanger: {
     fontSize: 14,
     fontWeight: '700',
-    color: '#ef4444',
-  },
-  achievementsContainer: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.5)',
-    justifyContent: 'center',
-    padding: 20,
-  },
-  achievementsContent: {
-    backgroundColor: '#ffffff',
-    borderRadius: 24,
-    maxHeight: '80%',
-    overflow: 'hidden',
-  },
-  achievementsHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    padding: 24,
-    borderBottomWidth: 1,
-    borderBottomColor: '#f3f4f6',
-  },
-  achievementsTitle: {
-    fontSize: 22,
-    fontWeight: '800',
-    color: '#111827',
-  },
-  achievementsSubtitle: {
-    fontSize: 14,
-    color: '#6b7280',
-    marginTop: 2,
-  },
-  closeButton: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: '#f3f4f6',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  achievementsScroll: {
-    padding: 20,
-  },
-  premiumBadgeRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#fffbeb',
-    padding: 16,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: '#fde68a',
-    marginBottom: 20,
-    gap: 12,
-  },
-  premiumIconWrap: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
-    backgroundColor: '#fef3c7',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  premiumBadgeInfo: {
-    flex: 1,
-  },
-  premiumBadgeTitle: {
-    fontSize: 16,
-    fontWeight: '700',
-    color: '#92400e',
-  },
-  premiumBadgeDesc: {
-    fontSize: 13,
-    color: '#b45309',
-    marginTop: 1,
-  },
-  achievementCard: {
-    flexDirection: 'row',
-    backgroundColor: '#f9fafb',
-    padding: 16,
-    borderRadius: 20,
-    marginBottom: 12,
-    borderWidth: 1,
-    borderColor: '#f3f4f6',
-    gap: 16,
-  },
-  achievementCardCompleted: {
-    backgroundColor: '#ffffff',
-    borderColor: '#d1fae5',
-    borderWidth: 1,
-    shadowColor: '#10b981',
-    shadowOpacity: 0.05,
-    shadowOffset: { width: 0, height: 4 },
-    shadowRadius: 10,
-    elevation: 2,
-  },
-  achievementIconWrap: {
-    width: 52,
-    height: 52,
-    borderRadius: 18,
-    backgroundColor: '#f3f4f6',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  achievementIconWrapCompleted: {
-    backgroundColor: '#10b981',
-  },
-  achievementInfo: {
-    flex: 1,
-  },
-  achievementRowHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  achievementName: {
-    fontSize: 16,
-    fontWeight: '700',
-    color: '#374151',
-  },
-  achievementProgressText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#6b7280',
-  },
-  achievementDesc: {
-    fontSize: 13,
-    color: '#6b7280',
-    marginTop: 4,
-    marginBottom: 10,
-    lineHeight: 18,
-  },
-  progressBarBg: {
-    height: 6,
-    backgroundColor: '#e5e7eb',
-    borderRadius: 3,
-    overflow: 'hidden',
-  },
-  progressBarFill: {
-    height: '100%',
-    backgroundColor: '#f97316',
-  },
-  progressBarFillCompleted: {
-    backgroundColor: '#10b981',
+    color: COLORS.danger,
   },
 });

@@ -2,6 +2,9 @@ const { v2: cloudinary } = require('cloudinary');
 const AppError = require('../errors/AppError');
 
 const CLOUDINARY_BASE_FOLDER = String(process.env.CLOUDINARY_BASE_FOLDER || 'app-goi-y').trim();
+const DEFAULT_IMAGE_TRANSFORMATION = [
+    { width: 1000, height: 1000, crop: 'limit', quality: 'auto:good' },
+];
 
 let configured = false;
 
@@ -77,7 +80,7 @@ const uploadImageFromPath = async ({
     scope,
     entityId,
     suffix,
-    transformation = [],
+    transformation,
     overwrite = true,
     tags = [],
 }) => {
@@ -88,6 +91,10 @@ const uploadImageFromPath = async ({
     const client = ensureConfigured();
     const folder = buildFolder(scope);
     const publicId = buildPublicId({ scope, entityId, suffix });
+    const effectiveTransformation =
+        Array.isArray(transformation) && transformation.length > 0
+            ? transformation
+            : DEFAULT_IMAGE_TRANSFORMATION;
 
     const result = await client.uploader.upload(filePath, {
         folder,
@@ -96,7 +103,7 @@ const uploadImageFromPath = async ({
         overwrite,
         invalidate: true,
         tags,
-        transformation,
+        transformation: effectiveTransformation,
     });
 
     return normalizeUploadResult(result);

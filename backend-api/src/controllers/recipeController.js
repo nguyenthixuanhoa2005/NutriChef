@@ -19,49 +19,109 @@ const {
     updateAchievementProgress,
 } = require('../services/achievementService');
 
+const VN_ACCENTED_CHARS = 'àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ';
+const VN_PLAIN_CHARS = 'aaaaaaaaaaaaaaaaaeeeeeeeeeeeiiiiiooooooooooooooooouuuuuuuuuuuyyyyyd';
+
+const normalizeSearchKeyword = (value) =>
+    String(value || '')
+        .trim()
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/đ/g, 'd');
+
 // GET /api/recipes/trending
 const getTrending = async (req, res) => {
     try {
-        const { dishType } = req.query;
+        const { dishType, search, q } = req.query;
         const parsedLimit = Number(req.query.limit || 20);
         const limit = Number.isInteger(parsedLimit) && parsedLimit > 0 && parsedLimit <= 100 ? parsedLimit : 20;
+        const parsedPage = Number(req.query.page || 1);
+        const page = Number.isInteger(parsedPage) && parsedPage > 0 ? parsedPage : 1;
+        const offset = (page - 1) * limit;
 
-        const dishTypeCondition = dishType
-            ? Prisma.sql`AND r.dish_type = ${String(dishType).toUpperCase()}`
-            : Prisma.empty;
+        const normalizedDishType = String(dishType || '').trim().toUpperCase();
+        let dishTypeCondition = Prisma.empty;
+        if (normalizedDishType && normalizedDishType !== 'ALL') {
+            if (normalizedDishType === 'QUICK') {
+                dishTypeCondition = Prisma.sql`AND r.cooking_time IS NOT NULL AND r.cooking_time <= 20`;
+            } else if (normalizedDishType === 'SIDE_DISH') {
+                dishTypeCondition = Prisma.sql`AND r.dish_type IN ('SIDE_DISH', 'SOUP', 'APPETIZER')`;
+            } else if (normalizedDishType === 'DESSERT') {
+                dishTypeCondition = Prisma.sql`AND r.dish_type IN ('DESSERT', 'DRINK')`;
+            } else {
+                dishTypeCondition = Prisma.sql`AND r.dish_type = ${normalizedDishType}`;
+            }
+        }
 
-        const rows = await prisma.$queryRaw`
-            SELECT
-                r.recipe_id,
-                r.title,
-                r.description,
-                r.image_url,
-                r.total_calories,
-                r.cooking_time,
-                r.dish_type,
-                r.difficulty,
-                COALESCE(u.full_name, 'NutriChef') AS author_name,
-                COALESCE(ROUND(AVG(rt.score)::numeric, 1), 0) AS avg_rating,
-                COUNT(DISTINCT rt.rating_id)::int AS rating_count,
-                COUNT(DISTINCT fr.user_id)::int AS like_count
-            FROM recipe r
-            LEFT JOIN app_user u ON u.user_id = r.author_id
-            LEFT JOIN rating rt ON rt.recipe_id = r.recipe_id
-            LEFT JOIN favorite_recipe fr ON fr.recipe_id = r.recipe_id
-            WHERE r.status = 'APPROVED'
-            ${dishTypeCondition}
-            GROUP BY r.recipe_id, u.full_name
-            ORDER BY
-                (CASE WHEN r.created_at >= NOW() - INTERVAL '48 hours' THEN 1 ELSE 0 END) DESC,
-                avg_rating DESC,
-                like_count DESC,
-                r.recipe_id DESC
-            LIMIT ${limit}
-        `;
+        const rawSearch = String(search ?? q ?? '').trim();
+        let searchCondition = Prisma.empty;
+        if (rawSearch) {
+            const plainPattern = `%${normalizeSearchKeyword(rawSearch)}%`;
+            const rawPattern = `%${rawSearch.toLowerCase()}%`;
+            searchCondition = Prisma.sql`
+                AND (
+                    LOWER(r.title) LIKE ${rawPattern}
+                    OR LOWER(COALESCE(u.full_name, 'NutriChef')) LIKE ${rawPattern}
+                    OR translate(LOWER(r.title), ${VN_ACCENTED_CHARS}, ${VN_PLAIN_CHARS}) LIKE ${plainPattern}
+                    OR translate(LOWER(COALESCE(u.full_name, 'NutriChef')), ${VN_ACCENTED_CHARS}, ${VN_PLAIN_CHARS}) LIKE ${plainPattern}
+                )
+            `;
+        }
+
+        const [countRows, rows] = await Promise.all([
+            prisma.$queryRaw`
+                SELECT COUNT(DISTINCT r.recipe_id)::int AS total
+                FROM recipe r
+                LEFT JOIN app_user u ON u.user_id = r.author_id
+                WHERE r.status = 'APPROVED'
+                ${dishTypeCondition}
+                ${searchCondition}
+            `,
+            prisma.$queryRaw`
+                SELECT
+                    r.recipe_id,
+                    r.title,
+                    r.description,
+                    r.image_url,
+                    r.total_calories,
+                    r.cooking_time,
+                    r.dish_type,
+                    r.difficulty,
+                    COALESCE(u.full_name, 'NutriChef') AS author_name,
+                    COALESCE(ROUND(AVG(rt.score)::numeric, 1), 0) AS avg_rating,
+                    COUNT(DISTINCT rt.rating_id)::int AS rating_count,
+                    COUNT(DISTINCT fr.user_id)::int AS like_count
+                FROM recipe r
+                LEFT JOIN app_user u ON u.user_id = r.author_id
+                LEFT JOIN rating rt ON rt.recipe_id = r.recipe_id
+                LEFT JOIN favorite_recipe fr ON fr.recipe_id = r.recipe_id
+                WHERE r.status = 'APPROVED'
+                ${dishTypeCondition}
+                ${searchCondition}
+                GROUP BY r.recipe_id, u.full_name
+                ORDER BY
+                    (CASE WHEN r.created_at >= NOW() - INTERVAL '48 hours' THEN 1 ELSE 0 END) DESC,
+                    avg_rating DESC,
+                    like_count DESC,
+                    r.recipe_id DESC
+                LIMIT ${limit}
+                OFFSET ${offset}
+            `,
+        ]);
+
+        const total = Number(countRows?.[0]?.total) || 0;
+        const normalizedRecipes = normalizePrismaResult(rows);
 
         res.json({
             status: 'success',
-            recipes: normalizePrismaResult(rows),
+            recipes: normalizedRecipes,
+            pagination: {
+                page,
+                limit,
+                total,
+                hasMore: offset + normalizedRecipes.length < total,
+            },
         });
     } catch (error) {
         console.error('❌ Lỗi API recipes/trending:', error.message);

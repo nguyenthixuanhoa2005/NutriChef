@@ -12,11 +12,21 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
 import { Feather } from '@expo/vector-icons';
-import { AppAccountMenu, AppBottomNav, AppHeader } from '../components/AppChrome';
 import { authRequest } from '../services/client';
+import {
+  AppButton,
+  AppCard,
+  COLORS,
+  FilterChips,
+  LoadingState,
+  ScreenShell,
+  SearchBar,
+  StatusBadge,
+  THEME,
+} from '../root';
+import { getFriendlyErrorMessage } from '../utils/errorMessages';
 
 const REVIEW_FILTERS = [
   { key: 'ALL', label: 'Tất cả' },
@@ -62,13 +72,13 @@ const SAMPLE_FORM = {
 };
 
 const STATUS_META = {
-  PENDING: { label: 'Chờ duyệt', color: '#f59e0b' },
-  APPROVED: { label: 'Đã duyệt', color: '#16a34a' },
-  REJECTED: { label: 'Từ chối', color: '#ef4444' },
+  PENDING: { label: 'Chờ duyệt', color: COLORS.warning },
+  APPROVED: { label: 'Đã duyệt', color: COLORS.successStrong },
+  REJECTED: { label: 'Từ chối', color: COLORS.danger },
 };
 
 const FALLBACK_RECIPE_IMAGE =
-  'https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?auto=format&fit=crop&w=1200&q=80';
+  'https://res.cloudinary.com/dv1cw8gbs/image/upload/v1796950737/app-goi-y/recipes/seed_restaurantFallback.jpg';
 
 const statusMeta = (status) => STATUS_META[String(status || '').toUpperCase()] || STATUS_META.PENDING;
 
@@ -112,13 +122,13 @@ const dishTypeLabel = (value) => {
 const getDishTypeBadgeInfo = (type) => {
   switch (type) {
     case 'MAIN_DISH':
-      return { label: 'Món chính', color: '#f97316' };
+      return { label: 'Món chính', color: COLORS.primary };
     case 'SIDE_DISH':
-      return { label: 'Món phụ', color: '#10b981' };
+      return { label: 'Món phụ', color: COLORS.success };
     case 'DESSERT':
-      return { label: 'Tráng miệng', color: '#ec4899' };
+      return { label: 'Tráng miệng', color: COLORS.pink };
     default:
-      return { label: 'Khác', color: '#6b7280' };
+      return { label: 'Khác', color: COLORS.textSubtle };
   }
 };
 
@@ -216,7 +226,7 @@ export default function AdminRecipeReviewScreen({
   onNavigateIngredients,
   onNavigateUsers,
   onNavigateTransactions
-}) {  const [menuOpen, setMenuOpen] = useState(false);
+}) {
   const [activeFilter, setActiveFilter] = useState('PENDING');
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(false);
@@ -272,7 +282,7 @@ export default function AdminRecipeReviewScreen({
       const data = await authRequest('/api/admin/recipes');
       setRecipes(Array.isArray(data?.recipes) ? data.recipes : []);
     } catch (error) {
-      Alert.alert('Lỗi tải kho công thức', error.message || 'Không thể tải danh sách công thức.');
+      Alert.alert('Không thể tải dữ liệu', getFriendlyErrorMessage(error, 'Không thể tải danh sách công thức.'));
     } finally {
       setLoadingRecipes(false);
     }
@@ -284,7 +294,7 @@ export default function AdminRecipeReviewScreen({
       const data = await authRequest('/api/admin/recipe-submissions?status=ALL');
       setSubmissions(Array.isArray(data?.submissions) ? data.submissions : []);
     } catch (error) {
-      Alert.alert('Lỗi tải dữ liệu', error.message || 'Không thể tải danh sách công thức chờ duyệt.');
+      Alert.alert('Không thể tải dữ liệu', getFriendlyErrorMessage(error, 'Không thể tải danh sách công thức chờ duyệt.'));
     } finally {
       setLoading(false);
     }
@@ -304,7 +314,7 @@ export default function AdminRecipeReviewScreen({
       }
 
       const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ImagePicker.MediaTypeOptions.Images,
+        mediaTypes: ['images'],
         allowsEditing: true,
         quality: 0.7,
       });
@@ -316,13 +326,12 @@ export default function AdminRecipeReviewScreen({
       const selectedAsset = result.assets[0];
       setUploading(true);
 
-      // CÁCH LÀM CHUẨN ĐÃ CHẠY TỐT Ở MÀN NGUYÊN LIỆU
-      console.log('🔄 Fetching blob from URI...');
-      const response = await fetch(selectedAsset.uri);
-      const blob = await response.blob();
-      
       const formData = new FormData();
-      formData.append('image', blob, selectedAsset.fileName || 'recipe.jpg');
+      formData.append('image', {
+        uri: selectedAsset.uri,
+        name: selectedAsset.fileName || 'recipe.jpg',
+        type: selectedAsset.mimeType || 'image/jpeg',
+      });
 
       const data = await authRequest('/api/admin/upload/recipe-image', {
         method: 'POST',
@@ -333,11 +342,11 @@ export default function AdminRecipeReviewScreen({
         setForm((prev) => ({ ...prev, imageUrl: data.imageUrl }));
         Alert.alert('Thành công', 'Đã tải ảnh lên.');
       } else {
-        throw new Error('Không nhận được URL ảnh sau khi upload.');
+        throw new Error('Không thể tải ảnh lên. Vui lòng thử lại.');
       }
     } catch (error) {
       console.error('❌ Lỗi upload ảnh:', error.message);
-      Alert.alert('Lỗi tải ảnh', error.message || 'Không thể tải ảnh lên server.');
+      Alert.alert('Không thể tải ảnh', getFriendlyErrorMessage(error, 'Không thể tải ảnh lên. Vui lòng thử lại.'));
     } finally {
       setUploading(false);
     }
@@ -417,7 +426,7 @@ export default function AdminRecipeReviewScreen({
       await fetchRecipes();
       Alert.alert('Thành công', isEdit ? 'Đã cập nhật công thức.' : 'Đã thêm công thức vào kho.');
     } catch (error) {
-      Alert.alert('Lỗi lưu công thức', error.message || 'Không thể lưu công thức.');
+      Alert.alert('Không thể lưu', getFriendlyErrorMessage(error, 'Không thể lưu công thức.'));
     } finally {
       setCreating(false);
     }
@@ -439,7 +448,7 @@ export default function AdminRecipeReviewScreen({
               await fetchRecipes();
               Alert.alert('Thành công', 'Đã xóa công thức.');
             } catch (error) {
-              Alert.alert('Lỗi xóa công thức', error.message || 'Không thể xóa công thức.');
+              Alert.alert('Không thể xóa', getFriendlyErrorMessage(error, 'Không thể xóa công thức.'));
             } finally {
               setWorkingId(null);
             }
@@ -464,199 +473,183 @@ export default function AdminRecipeReviewScreen({
       setSelected(null);
       Alert.alert('Thành công', action === 'APPROVE' ? 'Đã duyệt công thức.' : 'Đã từ chối công thức.');
     } catch (error) {
-      Alert.alert('Lỗi xử lý', error.message || 'Không thể cập nhật trạng thái duyệt.');
+      Alert.alert('Thông báo', getFriendlyErrorMessage(error, 'Không thể cập nhật trạng thái duyệt.'));
     } finally {
       setWorkingId(null);
     }
   };
 
   return (
-    <SafeAreaView style={styles.screen} edges={['top', 'bottom']}>
-      <AppHeader isGuest={false} onAccountPress={() => setMenuOpen(true)} user={user} />
-
-      <AppAccountMenu
-        visible={menuOpen}
-        onClose={() => setMenuOpen(false)}
-        user={user}
-        onLogout={onLogout}
-      />
-
+    <ScreenShell
+      role="admin"
+      activeKey="recipes"
+      isGuest={false}
+      user={user}
+      backgroundColor={COLORS.surfaceSubtle}
+      onLogout={onLogout}
+      navHandlers={{
+        overview: onNavigateOverview,
+        ingredients: onNavigateIngredients,
+        users: onNavigateUsers,
+        transactions: onNavigateTransactions,
+        profile: onLogout,
+      }}
+    >
       {viewMode === 'catalog' ? (
         <View style={styles.topActions}>
-          <View style={styles.searchWrap}>
-            <Feather name="search" size={16} color="#9ca3af" />
-            <TextInput
-              value={query}
-              onChangeText={setQuery}
-              placeholder="Tìm tên món hoặc tác giả..."
-              placeholderTextColor="#9ca3af"
-              style={styles.searchInput}
-            />
-          </View>
+          <SearchBar
+            value={query}
+            onChangeText={setQuery}
+            placeholder="Tìm tên món hoặc tác giả..."
+            style={styles.searchWrap}
+          />
           <View style={styles.catalogActionRow}>
-            <Pressable style={styles.reviewButton} onPress={() => {
-              setQuery('');
-              setViewMode('review');
-            }}>
-              <Feather name="check-square" size={14} color="#ea580c" />
+            <Pressable
+              style={styles.reviewButton}
+              onPress={() => {
+                setQuery('');
+                setViewMode('review');
+              }}
+            >
+              <Feather name="check-square" size={14} color={COLORS.primaryDark} />
               <Text style={styles.reviewButtonText}>Duyệt công thức</Text>
             </Pressable>
-            <Pressable style={styles.addButton} onPress={() => {
-              setCreateErrors({});
-              setCreateOpen(true);
-            }}>
-              <Feather name="plus" size={16} color="#fff" />
-              <Text style={styles.addButtonText}>Thêm công thức</Text>
-            </Pressable>
+            <AppButton
+              title="Thêm công thức"
+              size="sm"
+              leftIcon={<Feather name="plus" size={16} color={COLORS.white} />}
+              onPress={() => {
+                setCreateErrors({});
+                setCreateOpen(true);
+              }}
+              style={styles.addButton}
+            />
           </View>
         </View>
       ) : (
         <View style={styles.topActions}>
           <View style={styles.reviewTopRow}>
-            <Pressable style={styles.reviewBackButton} onPress={async () => {
-              setQuery('');
-              await fetchRecipes();
-              setViewMode('catalog');
-            }}>
-              <Feather name="arrow-left" size={16} color="#475569" />
+            <Pressable
+              style={styles.reviewBackButton}
+              onPress={async () => {
+                setQuery('');
+                await fetchRecipes();
+                setViewMode('catalog');
+              }}
+            >
+              <Feather name="arrow-left" size={16} color={COLORS.textSecondary} />
               <Text style={styles.reviewBackText}>Về kho công thức</Text>
             </Pressable>
           </View>
-          <View style={styles.searchWrap}>
-            <Feather name="search" size={16} color="#9ca3af" />
-            <TextInput
-              value={query}
-              onChangeText={setQuery}
-              placeholder="Tìm công thức hoặc người gửi..."
-              placeholderTextColor="#9ca3af"
-              style={styles.searchInput}
-            />
-          </View>
-          <ScrollView horizontal style={styles.chipScroller} contentContainerStyle={styles.chipRow} showsHorizontalScrollIndicator={false}>
-            {REVIEW_FILTERS.map((chip) => {
-              const active = chip.key === activeFilter;
-              return (
-                <Pressable key={chip.key} style={[styles.filterChip, active && styles.filterChipActive]} onPress={() => setActiveFilter(chip.key)}>
-                  <Text style={[styles.filterChipText, active && styles.filterChipTextActive]}>{chip.label}</Text>
-                </Pressable>
-              );
-            })}
-          </ScrollView>
+          <SearchBar
+            value={query}
+            onChangeText={setQuery}
+            placeholder="Tìm công thức hoặc người gửi..."
+            style={styles.searchWrap}
+          />
+          <FilterChips
+            options={REVIEW_FILTERS}
+            selectedKey={activeFilter}
+            onSelect={setActiveFilter}
+            style={styles.chipScroller}
+          />
         </View>
       )}
 
       {viewMode === 'catalog' && loadingRecipes ? (
-        <View style={styles.loadingWrap}>
-          <ActivityIndicator size="large" color="#f97316" />
-        </View>
+        <LoadingState message="Đang tải công thức..." />
       ) : viewMode === 'catalog' ? (
         <ScrollView style={styles.listScroll} contentContainerStyle={styles.listContent} keyboardShouldPersistTaps="handled">
           {filteredRecipes.length === 0 ? (
             <Text style={styles.emptyText}>Không có công thức phù hợp.</Text>
           ) : (
-            filteredRecipes.map((item) => {
-              return (
-                <View key={item.recipe_id} style={styles.itemCard}>
-                  <View style={styles.itemMainRow}>
-                    <View style={styles.itemInfoCol}>
-                      <View style={styles.itemHeader}>
-                        <Text style={styles.itemTitle}>{item.title}</Text>
-                        <Text style={styles.recipeBadge}>#{item.recipe_id}</Text>
-                      </View>
-                      <Text style={styles.itemAuthor}>{item.author_name || 'NutriChef'}</Text>
-                      <Text numberOfLines={2} style={styles.itemDesc}>{item.description || 'Không có mô tả.'}</Text>
-                      <Text style={styles.recipeMeta}>
-                        {difficultyLabel(item.difficulty)} • {item.cooking_time || '--'} phút • {Number(item.total_calories) || 0} kcal
-                      </Text>
+            filteredRecipes.map((item) => (
+              <AppCard key={item.recipe_id} style={styles.itemCard}>
+                <View style={styles.itemMainRow}>
+                  <View style={styles.itemInfoCol}>
+                    <View style={styles.itemHeader}>
+                      <Text style={styles.itemTitle}>{item.title}</Text>
+                      <Text style={styles.recipeBadge}>#{item.recipe_id}</Text>
                     </View>
-                    <View style={styles.imageContainerCatalog}>
-                      <Image
-                        source={{ uri: String(item.image_url || '').trim() || FALLBACK_RECIPE_IMAGE }}
-                        style={styles.itemThumb}
-                      />
-                      <View style={[styles.dishTypeBadge, { backgroundColor: getDishTypeBadgeInfo(item.dish_type).color }]}>
-                        <Text style={styles.dishTypeBadgeText}>{getDishTypeBadgeInfo(item.dish_type).label}</Text>
-                      </View>
-                    </View>
+                    <Text style={styles.itemAuthor}>{item.author_name || 'NutriChef'}</Text>
+                    <Text numberOfLines={2} style={styles.itemDesc}>{item.description || 'Không có mô tả.'}</Text>
+                    <Text style={styles.recipeMeta}>
+                      {difficultyLabel(item.difficulty)} • {item.cooking_time || '--'} phút • {Number(item.total_calories) || 0} kcal
+                    </Text>
                   </View>
-                  <View style={styles.itemCatalogActions}>
-                    <Pressable 
-                      style={styles.viewBtnCatalog} 
-                      onPress={() => setSelected(item)}
-                      hitSlop={8}
-                    >
-                      <Feather name="eye" size={14} color="#2563eb" />
-                      <Text style={styles.viewBtnTextCatalog}>Xem</Text>
-                    </Pressable>
-                    <Pressable 
-                      style={styles.editBtn} 
-                      onPress={() => openEditModal(item)}
-                      hitSlop={8}
-                    >
-                      <Feather name="edit-2" size={14} color="#2563eb" />
-                      <Text style={styles.editBtnText}>Sửa</Text>
-                    </Pressable>
-                    <Pressable
-                      style={[styles.deleteBtn, workingId === item.recipe_id && styles.disabled]}
-                      onPress={() => {
-                        console.log('🗑️ Bấm nút xóa recipe:', item.recipe_id);
-                        deleteRecipe(item.recipe_id);
-                      }}
-                      disabled={workingId === item.recipe_id}
-                      hitSlop={8}
-                    >
-                      <Feather name="trash-2" size={14} color="#dc2626" />
-                      <Text style={styles.deleteBtnText}>Xóa</Text>
-                    </Pressable>
+                  <View style={styles.imageContainerCatalog}>
+                    <Image
+                      source={{ uri: String(item.image_url || '').trim() || FALLBACK_RECIPE_IMAGE }}
+                      style={styles.itemThumb}
+                    />
+                    <View style={[styles.dishTypeBadge, { backgroundColor: getDishTypeBadgeInfo(item.dish_type).color }]}>
+                      <Text style={styles.dishTypeBadgeText}>{getDishTypeBadgeInfo(item.dish_type).label}</Text>
+                    </View>
                   </View>
                 </View>
-              );
-            })
+                <View style={styles.itemCatalogActions}>
+                  <Pressable style={styles.viewBtnCatalog} onPress={() => setSelected(item)} hitSlop={8}>
+                    <Feather name="eye" size={14} color={COLORS.blueText} />
+                    <Text style={styles.viewBtnTextCatalog}>Xem</Text>
+                  </Pressable>
+                  <Pressable style={styles.editBtn} onPress={() => openEditModal(item)} hitSlop={8}>
+                    <Feather name="edit-2" size={14} color={COLORS.blueText} />
+                    <Text style={styles.editBtnText}>Sửa</Text>
+                  </Pressable>
+                  <Pressable
+                    style={[styles.deleteBtn, workingId === item.recipe_id && styles.disabled]}
+                    onPress={() => deleteRecipe(item.recipe_id)}
+                    disabled={workingId === item.recipe_id}
+                    hitSlop={8}
+                  >
+                    <Feather name="trash-2" size={14} color={COLORS.dangerDark} />
+                    <Text style={styles.deleteBtnText}>Xóa</Text>
+                  </Pressable>
+                </View>
+              </AppCard>
+            ))
           )}
         </ScrollView>
       ) : (
         <ScrollView style={styles.listScroll} contentContainerStyle={styles.listContent} keyboardShouldPersistTaps="handled">
           {loading ? (
-            <ActivityIndicator size="small" color="#f97316" style={styles.reviewLoading} />
+            <ActivityIndicator size="small" color={COLORS.primary} style={styles.reviewLoading} />
           ) : filtered.length === 0 ? (
             <Text style={styles.emptyText}>Không có công thức cần duyệt.</Text>
           ) : (
-            filtered.map((item) => {
-              const meta = statusMeta(item.status);
-              return (
-                <Pressable key={item.submission_id} style={styles.itemCard} onPress={() => setSelected(item)}>
-                  <View style={styles.itemHeader}>
-                    <Text style={styles.itemTitle}>{item.title}</Text>
-                    <Text style={[styles.statusBadge, { color: meta.color }]}>{meta.label}</Text>
-                  </View>
-                  <Text style={styles.itemAuthor}>{item.submitter_name || 'Người dùng'}</Text>
-                  <Text numberOfLines={2} style={styles.itemDesc}>{item.description || 'Không có mô tả.'}</Text>
-                  <View style={styles.itemActions}>
-                    <Pressable style={styles.viewBtn} onPress={() => setSelected(item)}>
-                      <Text style={styles.viewBtnText}>Xem</Text>
-                    </Pressable>
-                    {String(item.status).toUpperCase() === 'PENDING' ? (
-                      <>
-                        <Pressable
-                          style={[styles.approveBtn, workingId === item.submission_id && styles.disabled]}
-                          onPress={() => reviewSubmission(item.submission_id, 'APPROVE')}
-                          disabled={workingId === item.submission_id}
-                        >
-                          <Text style={styles.approveBtnText}>Duyệt</Text>
-                        </Pressable>
-                        <Pressable
-                          style={[styles.rejectBtn, workingId === item.submission_id && styles.disabled]}
-                          onPress={() => reviewSubmission(item.submission_id, 'REJECT')}
-                          disabled={workingId === item.submission_id}
-                        >
-                          <Text style={styles.rejectBtnText}>Từ chối</Text>
-                        </Pressable>
-                      </>
-                    ) : null}
-                  </View>
-                </Pressable>
-              );
-            })
+            filtered.map((item) => (
+              <AppCard key={item.submission_id} style={styles.itemCard} onPress={() => setSelected(item)}>
+                <View style={styles.itemHeader}>
+                  <Text style={styles.itemTitle}>{item.title}</Text>
+                  <StatusBadge status={item.status} size="sm" />
+                </View>
+                <Text style={styles.itemAuthor}>{item.submitter_name || 'Người dùng'}</Text>
+                <Text numberOfLines={2} style={styles.itemDesc}>{item.description || 'Không có mô tả.'}</Text>
+                <View style={styles.itemActions}>
+                  <Pressable style={styles.viewBtn} onPress={() => setSelected(item)}>
+                    <Text style={styles.viewBtnText}>Xem</Text>
+                  </Pressable>
+                  {String(item.status).toUpperCase() === 'PENDING' ? (
+                    <>
+                      <Pressable
+                        style={[styles.approveBtn, workingId === item.submission_id && styles.disabled]}
+                        onPress={() => reviewSubmission(item.submission_id, 'APPROVE')}
+                        disabled={workingId === item.submission_id}
+                      >
+                        <Text style={styles.approveBtnText}>Duyệt</Text>
+                      </Pressable>
+                      <Pressable
+                        style={[styles.rejectBtn, workingId === item.submission_id && styles.disabled]}
+                        onPress={() => reviewSubmission(item.submission_id, 'REJECT')}
+                        disabled={workingId === item.submission_id}
+                      >
+                        <Text style={styles.rejectBtnText}>Từ chối</Text>
+                      </Pressable>
+                    </>
+                  ) : null}
+                </View>
+              </AppCard>
+            ))
           )}
         </ScrollView>
       )}
@@ -673,14 +666,14 @@ export default function AdminRecipeReviewScreen({
               }}
               hitSlop={10}
             >
-              <Feather name="x" size={18} color="#64748b" />
+              <Feather name="x" size={18} color={COLORS.textMuted} />
             </Pressable>
             <Text style={styles.modalTitle}>{editingRecipe ? 'Chỉnh sửa công thức' : 'Thêm công thức mới vào kho'}</Text>
             
             <ScrollView style={styles.modalFormScroll} contentContainerStyle={styles.modalFormContent}>
               {!editingRecipe && (
                 <Pressable style={styles.sampleBtn} onPress={() => setForm(SAMPLE_FORM)}>
-                  <Feather name="edit-3" size={14} color="#1d4ed8" />
+                  <Feather name="edit-3" size={14} color={COLORS.blueDark} />
                   <Text style={styles.sampleBtnText}>Điền mẫu để tham khảo cách nhập</Text>
                 </Pressable>
               )}
@@ -693,44 +686,41 @@ export default function AdminRecipeReviewScreen({
                   setCreateErrors((prev) => ({ ...prev, title: null }));
                 }}
                 placeholder="Tên món"
-                placeholderTextColor="#9ca3af"
+                placeholderTextColor={COLORS.textPlaceholder}
                 style={[styles.input, createErrors.title && styles.inputError]}
               />
               {createErrors.title ? <Text style={styles.fieldError}>{createErrors.title}</Text> : null}
 
               <Text style={styles.fieldLabel}>Mô tả</Text>
-              <TextInput value={form.description} onChangeText={(v) => setForm((c) => ({ ...c, description: v }))} placeholder="Mô tả" style={[styles.input, styles.textArea]} multiline />
+              <TextInput
+                value={form.description}
+                onChangeText={(v) => setForm((c) => ({ ...c, description: v }))}
+                placeholder="Mô tả"
+                placeholderTextColor={COLORS.textPlaceholder}
+                style={[styles.input, styles.textArea]}
+                multiline
+              />
 
               <Text style={styles.fieldLabel}>Loại món <Text style={styles.requiredMark}>*</Text></Text>
-              <View style={styles.optionRow}>
-                {DISH_TYPES.map((item) => {
-                  const active = form.dishType === item.key;
-                  return (
-                    <Pressable key={item.key} onPress={() => {
-                      setForm((c) => ({ ...c, dishType: item.key }));
-                      setCreateErrors((prev) => ({ ...prev, dishType: null }));
-                    }} style={[styles.optionChip, active && styles.optionChipActive]}>
-                      <Text style={[styles.optionChipText, active && styles.optionChipTextActive]}>{item.label}</Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
+              <FilterChips
+                options={DISH_TYPES}
+                selectedKey={form.dishType}
+                onSelect={(key) => {
+                  setForm((c) => ({ ...c, dishType: key }));
+                  setCreateErrors((prev) => ({ ...prev, dishType: null }));
+                }}
+              />
               {createErrors.dishType ? <Text style={styles.fieldError}>{createErrors.dishType}</Text> : null}
 
               <Text style={styles.fieldLabel}>Độ khó <Text style={styles.requiredMark}>*</Text></Text>
-              <View style={styles.optionRow}>
-                {DIFFICULTIES.map((item) => {
-                  const active = form.difficulty === item.key;
-                  return (
-                    <Pressable key={item.key} onPress={() => {
-                      setForm((c) => ({ ...c, difficulty: item.key }));
-                      setCreateErrors((prev) => ({ ...prev, difficulty: null }));
-                    }} style={[styles.optionChip, active && styles.optionChipActive]}>
-                      <Text style={[styles.optionChipText, active && styles.optionChipTextActive]}>{item.label}</Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
+              <FilterChips
+                options={DIFFICULTIES}
+                selectedKey={form.difficulty}
+                onSelect={(key) => {
+                  setForm((c) => ({ ...c, difficulty: key }));
+                  setCreateErrors((prev) => ({ ...prev, difficulty: null }));
+                }}
+              />
               {createErrors.difficulty ? <Text style={styles.fieldError}>{createErrors.difficulty}</Text> : null}
 
               <Text style={styles.fieldLabel}>Nguyên liệu <Text style={styles.requiredMark}>*</Text></Text>
@@ -741,7 +731,7 @@ export default function AdminRecipeReviewScreen({
                   setCreateErrors((prev) => ({ ...prev, ingredientsText: null }));
                 }}
                 placeholder={"Nguyên liệu (mỗi dòng 1 mục)\nVD: Ức gà 200g\nVD: Tỏi băm 1 muỗng cà phê"}
-                placeholderTextColor="#9ca3af"
+                placeholderTextColor={COLORS.textPlaceholder}
                 style={[styles.input, styles.textArea, createErrors.ingredientsText && styles.inputError]}
                 multiline
               />
@@ -755,7 +745,7 @@ export default function AdminRecipeReviewScreen({
                   setCreateErrors((prev) => ({ ...prev, stepsText: null }));
                 }}
                 placeholder={"Bước nấu (mỗi dòng 1 bước)\nVD: Ướp gà 15 phút.\nVD: Áp chảo mỗi mặt 3-4 phút."}
-                placeholderTextColor="#9ca3af"
+                placeholderTextColor={COLORS.textPlaceholder}
                 style={[styles.input, styles.textArea, createErrors.stepsText && styles.inputError]}
                 multiline
               />
@@ -770,7 +760,7 @@ export default function AdminRecipeReviewScreen({
                     setCreateErrors((prev) => ({ ...prev, totalCalories: null }));
                   }}
                   placeholder="Số calo * (VD: 420)"
-                  placeholderTextColor="#9ca3af"
+                  placeholderTextColor={COLORS.textPlaceholder}
                   keyboardType="number-pad"
                   style={[styles.input, styles.halfInput, createErrors.totalCalories && styles.inputError]}
                 />
@@ -781,7 +771,7 @@ export default function AdminRecipeReviewScreen({
                     setCreateErrors((prev) => ({ ...prev, cookingTime: null }));
                   }}
                   placeholder="Số phút nấu * (VD: 25)"
-                  placeholderTextColor="#9ca3af"
+                  placeholderTextColor={COLORS.textPlaceholder}
                   keyboardType="number-pad"
                   style={[styles.input, styles.halfInput, createErrors.cookingTime && styles.inputError]}
                 />
@@ -799,12 +789,12 @@ export default function AdminRecipeReviewScreen({
                       style={styles.removeImageBtn}
                       onPress={() => setForm((c) => ({ ...c, imageUrl: '' }))}
                     >
-                      <Feather name="trash-2" size={14} color="#fff" />
+                      <Feather name="trash-2" size={14} color={COLORS.white} />
                     </Pressable>
                   </View>
                 ) : (
                   <View style={styles.imagePlaceholder}>
-                    <Feather name="image" size={24} color="#9ca3af" />
+                    <Feather name="image" size={24} color={COLORS.textPlaceholder} />
                     <Text style={styles.imagePlaceholderText}>Chưa có ảnh</Text>
                   </View>
                 )}
@@ -813,7 +803,7 @@ export default function AdminRecipeReviewScreen({
                   onPress={pickAndUploadImage}
                   disabled={uploading}
                 >
-                  <Feather name={uploading ? 'loader' : 'upload-cloud'} size={14} color="#f97316" />
+                  <Feather name={uploading ? 'loader' : 'upload-cloud'} size={14} color={COLORS.primary} />
                   <Text style={styles.uploadBtnText}>{uploading ? 'Đang tải...' : 'Tải ảnh lên'}</Text>
                 </Pressable>
               </View>
@@ -937,93 +927,24 @@ export default function AdminRecipeReviewScreen({
           </View>
         </View>
       </Modal>
-
-      <AppBottomNav
-        role="admin"
-        activeKey="recipes"
-        onTabPress={(tabKey) => {
-          if (tabKey === 'overview') {
-            onNavigateOverview?.();
-            return;
-          }
-          if (tabKey === 'ingredients') {
-            onNavigateIngredients?.();
-            return;
-          }
-          if (tabKey === 'users') {
-            onNavigateUsers?.();
-            return;
-          }
-          if (tabKey === 'transactions') {
-            onNavigateTransactions?.();
-            return;
-          }
-          if (tabKey === 'profile') {
-            onLogout?.();
-          }
-        }}
-      />
-    </SafeAreaView>
+    </ScreenShell>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: {
-    flex: 1,
-    backgroundColor: '#f3f4f6',
-    paddingTop: Platform.select({
-      ios: 8,
-      android: 10,
-      web: 0,
-      default: 0,
-    }),
-  },
-  headerRow: {
-    paddingHorizontal: 14,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  brandTitle: {
-    fontSize: 24,
-    fontWeight: '800',
-    color: '#111827',
-  },
-  subTitle: {
-    color: '#6b7280',
-    fontSize: 13,
-  },
   topActions: {
     paddingHorizontal: 14,
     paddingTop: 12,
     gap: 8,
   },
   searchWrap: {
-    minHeight: 40,
-    borderWidth: 1,
-    borderColor: '#e5e7eb',
-    borderRadius: 10,
-    backgroundColor: '#f8fafc',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 10,
-  },
-  searchInput: {
-    flex: 1,
-    fontSize: 14,
-    color: '#111827',
-    paddingVertical: 7,
+    height: 44,
+    borderRadius: THEME.radius.sm,
   },
   addButton: {
     flex: 1,
     minHeight: 40,
-    borderRadius: 10,
-    backgroundColor: '#f97316',
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexDirection: 'row',
-    gap: 8,
+    borderRadius: THEME.radius.sm,
   },
   catalogActionRow: {
     flexDirection: 'row',
@@ -1033,16 +954,16 @@ const styles = StyleSheet.create({
   reviewButton: {
     minHeight: 40,
     paddingHorizontal: 12,
-    borderRadius: 10,
+    borderRadius: THEME.radius.sm,
     borderWidth: 1,
-    borderColor: '#fdba74',
-    backgroundColor: '#fff7ed',
+    borderColor: COLORS.primaryBorderStrong,
+    backgroundColor: COLORS.primarySoft,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
   },
   reviewButtonText: {
-    color: '#ea580c',
+    color: COLORS.primaryDark,
     fontWeight: '800',
     fontSize: 12,
   },
@@ -1055,8 +976,8 @@ const styles = StyleSheet.create({
     minWidth: 150,
     borderRadius: 15,
     borderWidth: 1,
-    borderColor: '#e5e7eb',
-    backgroundColor: '#fff',
+    borderColor: COLORS.divider,
+    backgroundColor: COLORS.surface,
     paddingHorizontal: 18,
     flexDirection: 'row',
     alignItems: 'center',
@@ -1064,49 +985,13 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   reviewBackText: {
-    color: '#475569',
+    color: COLORS.textSecondary,
     fontWeight: '700',
     fontSize: 14,
-  },
-  addButtonText: {
-    color: '#fff',
-    fontWeight: '700',
-    fontSize: 13,
   },
   chipScroller: {
-    marginTop: 10,
-    maxHeight: 54,
-  },
-  chipRow: {
-    paddingHorizontal: 12,
-    gap: 8,
-  },
-  filterChip: {
-    borderRadius: 999,
-    borderWidth: 1,
-    borderColor: '#e5e7eb',
-    backgroundColor: '#fff',
-    minHeight: 40,
-    paddingHorizontal: 16,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  filterChipActive: {
-    borderColor: '#fdba74',
-    backgroundColor: '#fff7ed',
-  },
-  filterChipText: {
-    color: '#6b7280',
-    fontSize: 14,
-    fontWeight: '700',
-  },
-  filterChipTextActive: {
-    color: '#c2410c',
-  },
-  loadingWrap: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
+    marginTop: 4,
+    maxHeight: 44,
   },
   listScroll: {
     marginTop: 6,
@@ -1118,46 +1003,26 @@ const styles = StyleSheet.create({
     paddingBottom: 32,
     gap: 10,
   },
-  secondaryPanelHeader: {
-    marginTop: 6,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: '#e5e7eb',
-    backgroundColor: '#fff',
-    minHeight: 42,
-    paddingHorizontal: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  secondaryPanelTitle: {
-    color: '#334155',
-    fontWeight: '700',
-    fontSize: 13,
-  },
   reviewLoading: {
     marginTop: 10,
   },
   emptyText: {
-    color: '#6b7280',
+    color: COLORS.textSubtle,
     textAlign: 'center',
     marginTop: 22,
   },
   recipeBadge: {
     fontSize: 12,
     fontWeight: '700',
-    color: '#64748b',
+    color: COLORS.textMuted,
   },
   recipeMeta: {
-    color: '#64748b',
+    color: COLORS.textMuted,
     fontSize: 12,
     fontWeight: '600',
   },
   itemCard: {
-    backgroundColor: '#fff',
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: '#e5e7eb',
+    borderRadius: THEME.radius.md,
     padding: 12,
     gap: 6,
   },
@@ -1170,20 +1035,16 @@ const styles = StyleSheet.create({
   itemTitle: {
     flex: 1,
     fontWeight: '700',
-    color: '#111827',
+    color: COLORS.text,
     fontSize: 17,
   },
-  statusBadge: {
-    fontWeight: '700',
-    fontSize: 12,
-  },
   itemAuthor: {
-    color: '#475569',
+    color: COLORS.textSecondary,
     fontWeight: '600',
     fontSize: 13,
   },
   itemDesc: {
-    color: '#6b7280',
+    color: COLORS.textSubtle,
     fontSize: 13,
     lineHeight: 18,
   },
@@ -1204,8 +1065,8 @@ const styles = StyleSheet.create({
   itemThumb: {
     width: 80,
     height: 80,
-    borderRadius: 10,
-    backgroundColor: '#f3f4f6',
+    borderRadius: THEME.radius.sm,
+    backgroundColor: COLORS.surfaceSubtle,
   },
   imageContainerCatalog: {
     position: 'relative',
@@ -1219,7 +1080,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 6,
     paddingVertical: 2,
     borderRadius: 6,
-    shadowColor: '#000',
+    shadowColor: COLORS.black,
     shadowOpacity: 0.2,
     shadowOffset: { width: 0, height: 2 },
     shadowRadius: 3,
@@ -1227,14 +1088,10 @@ const styles = StyleSheet.create({
     zIndex: 1,
   },
   dishTypeBadgeText: {
-    fontFamily: Platform.select({
-      ios: 'AvenirNext-Bold',
-      android: 'sans-serif-condensed',
-      default: 'system-ui',
-    }),
-    fontSize: 8,
+    fontFamily: THEME.fonts.bold,
+    fontSize: 8.5,
     fontWeight: '800',
-    color: '#fff',
+    color: COLORS.white,
     textTransform: 'uppercase',
   },
   itemCatalogActions: {
@@ -1242,57 +1099,57 @@ const styles = StyleSheet.create({
     gap: 8,
     marginTop: 8,
     borderTopWidth: 1,
-    borderTopColor: '#f3f4f6',
+    borderTopColor: COLORS.surfaceSubtle,
     paddingTop: 8,
   },
   editBtn: {
     flex: 1,
     minHeight: 36,
-    borderRadius: 8,
+    borderRadius: THEME.radius.xs,
     borderWidth: 1,
-    borderColor: '#bfdbfe',
-    backgroundColor: '#eff6ff',
+    borderColor: COLORS.infoBorderSoft,
+    backgroundColor: COLORS.blueSoft,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
   },
   editBtnText: {
-    color: '#2563eb',
+    color: COLORS.blueText,
     fontWeight: '700',
     fontSize: 13,
   },
   deleteBtn: {
     flex: 1,
     minHeight: 36,
-    borderRadius: 8,
+    borderRadius: THEME.radius.xs,
     borderWidth: 1,
-    borderColor: '#fecaca',
-    backgroundColor: '#fef2f2',
+    borderColor: COLORS.dangerBorder,
+    backgroundColor: COLORS.dangerSoft,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
   },
   deleteBtnText: {
-    color: '#dc2626',
+    color: COLORS.dangerDark,
     fontWeight: '700',
     fontSize: 13,
   },
   viewBtnCatalog: {
     flex: 1,
     minHeight: 36,
-    borderRadius: 8,
+    borderRadius: THEME.radius.xs,
     borderWidth: 1,
-    borderColor: '#cbd5e1',
-    backgroundColor: '#f1f5f9',
+    borderColor: COLORS.borderStrong,
+    backgroundColor: COLORS.surfaceMuted,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
   },
   viewBtnTextCatalog: {
-    color: '#475569',
+    color: COLORS.textSecondary,
     fontWeight: '700',
     fontSize: 13,
   },
@@ -1300,15 +1157,15 @@ const styles = StyleSheet.create({
     flex: 1,
     minHeight: 44,
     paddingHorizontal: 12,
-    borderRadius: 10,
+    borderRadius: THEME.radius.sm,
     borderWidth: 1,
-    borderColor: '#bfdbfe',
-    backgroundColor: '#eff6ff',
+    borderColor: COLORS.infoBorderSoft,
+    backgroundColor: COLORS.blueSoft,
     alignItems: 'center',
     justifyContent: 'center',
   },
   viewBtnText: {
-    color: '#2563eb',
+    color: COLORS.blueText,
     fontWeight: '700',
     fontSize: 14,
   },
@@ -1316,15 +1173,15 @@ const styles = StyleSheet.create({
     flex: 1,
     minHeight: 44,
     paddingHorizontal: 12,
-    borderRadius: 10,
+    borderRadius: THEME.radius.sm,
     borderWidth: 1,
-    borderColor: '#86efac',
-    backgroundColor: '#f0fdf4',
+    borderColor: COLORS.successBorderLight,
+    backgroundColor: COLORS.successTint,
     alignItems: 'center',
     justifyContent: 'center',
   },
   approveBtnText: {
-    color: '#16a34a',
+    color: COLORS.successStrong,
     fontWeight: '700',
     fontSize: 14,
   },
@@ -1332,15 +1189,15 @@ const styles = StyleSheet.create({
     flex: 1,
     minHeight: 44,
     paddingHorizontal: 12,
-    borderRadius: 10,
+    borderRadius: THEME.radius.sm,
     borderWidth: 1,
-    borderColor: '#fecaca',
-    backgroundColor: '#fef2f2',
+    borderColor: COLORS.dangerBorder,
+    backgroundColor: COLORS.dangerSoft,
     alignItems: 'center',
     justifyContent: 'center',
   },
   rejectBtnText: {
-    color: '#dc2626',
+    color: COLORS.dangerDark,
     fontWeight: '700',
     fontSize: 14,
   },
@@ -1349,7 +1206,7 @@ const styles = StyleSheet.create({
   },
   modalBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(17,24,39,0.4)',
+    backgroundColor: COLORS.backdrop,
     alignItems: 'center',
     justifyContent: 'center',
     padding: 18,
@@ -1357,10 +1214,10 @@ const styles = StyleSheet.create({
   modalCard: {
     width: '100%',
     maxWidth: 420,
-    backgroundColor: '#fff',
-    borderRadius: 14,
+    backgroundColor: COLORS.surface,
+    borderRadius: THEME.radius.md,
     borderWidth: 1,
-    borderColor: '#e5e7eb',
+    borderColor: COLORS.divider,
     padding: 14,
     gap: 8,
   },
@@ -1374,49 +1231,50 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1,
-    borderColor: '#e5e7eb',
-    backgroundColor: '#f8fafc',
+    borderColor: COLORS.divider,
+    backgroundColor: COLORS.background,
     zIndex: 2,
   },
   fieldLabel: {
-    color: '#334155',
+    color: COLORS.textBody,
     fontSize: 13,
     fontWeight: '700',
     marginTop: 2,
   },
   requiredMark: {
-    color: '#dc2626',
+    color: COLORS.dangerDark,
   },
   sampleBtn: {
     minHeight: 36,
-    borderRadius: 10,
+    borderRadius: THEME.radius.sm,
     borderWidth: 1,
-    borderColor: '#bfdbfe',
-    backgroundColor: '#eff6ff',
+    borderColor: COLORS.infoBorderSoft,
+    backgroundColor: COLORS.blueSoft,
     paddingHorizontal: 10,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 7,
   },
   sampleBtnText: {
-    color: '#1e40af',
+    color: COLORS.blueDarker,
     fontSize: 12,
     fontWeight: '700',
   },
   input: {
     borderWidth: 1,
-    borderColor: '#d1d5db',
-    borderRadius: 10,
+    borderColor: COLORS.borderStrong,
+    borderRadius: THEME.radius.sm,
     paddingHorizontal: 10,
     paddingVertical: 9,
     fontSize: 14,
-    backgroundColor: '#fff',
+    backgroundColor: COLORS.surface,
+    color: COLORS.text,
   },
   inputError: {
-    borderColor: '#ef4444',
+    borderColor: COLORS.danger,
   },
   fieldError: {
-    color: '#b91c1c',
+    color: COLORS.dangerDeep,
     fontSize: 12,
     marginTop: -3,
     marginBottom: 2,
@@ -1433,45 +1291,18 @@ const styles = StyleSheet.create({
   halfInput: {
     flex: 1,
   },
-  optionRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  optionChip: {
-    borderRadius: 999,
-    borderWidth: 1,
-    borderColor: '#e5e7eb',
-    backgroundColor: '#fff',
-    paddingHorizontal: 12,
-    minHeight: 34,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  optionChipActive: {
-    borderColor: '#fdba74',
-    backgroundColor: '#fff7ed',
-  },
-  optionChipText: {
-    color: '#6b7280',
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  optionChipTextActive: {
-    color: '#c2410c',
-  },
   modalTitle: {
     fontSize: 18,
     fontWeight: '800',
-    color: '#111827',
+    color: COLORS.text,
   },
   modalMeta: {
     fontSize: 13,
-    color: '#64748b',
+    color: COLORS.textMuted,
   },
   modalBody: {
     marginTop: 4,
-    color: '#334155',
+    color: COLORS.textBody,
     lineHeight: 20,
   },
   modalDetailScroll: {
@@ -1486,8 +1317,8 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     overflow: 'hidden',
     borderWidth: 1,
-    borderColor: '#e5e7eb',
-    backgroundColor: '#f8fafc',
+    borderColor: COLORS.divider,
+    backgroundColor: COLORS.background,
   },
   modalHeroImage: {
     width: '100%',
@@ -1502,21 +1333,21 @@ const styles = StyleSheet.create({
   modalInfoChip: {
     minWidth: '48%',
     flex: 1,
-    borderRadius: 10,
+    borderRadius: THEME.radius.sm,
     borderWidth: 1,
-    borderColor: '#e5e7eb',
-    backgroundColor: '#f8fafc',
+    borderColor: COLORS.divider,
+    backgroundColor: COLORS.background,
     paddingVertical: 8,
     paddingHorizontal: 10,
     gap: 2,
   },
   modalInfoLabel: {
-    color: '#64748b',
+    color: COLORS.textMuted,
     fontSize: 12,
     fontWeight: '600',
   },
   modalInfoValue: {
-    color: '#0f172a',
+    color: COLORS.text,
     fontSize: 13,
     fontWeight: '700',
   },
@@ -1524,12 +1355,12 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   modalSectionTitle: {
-    color: '#0f172a',
+    color: COLORS.text,
     fontSize: 14,
     fontWeight: '800',
   },
   modalPlaceholder: {
-    color: '#64748b',
+    color: COLORS.textMuted,
     fontSize: 13,
   },
   modalListRow: {
@@ -1538,13 +1369,13 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   modalListBullet: {
-    color: '#334155',
+    color: COLORS.textBody,
     fontSize: 15,
     lineHeight: 20,
   },
   modalListText: {
     flex: 1,
-    color: '#334155',
+    color: COLORS.textBody,
     fontSize: 13,
     lineHeight: 20,
   },
@@ -1557,19 +1388,19 @@ const styles = StyleSheet.create({
     width: 22,
     height: 22,
     borderRadius: 11,
-    backgroundColor: '#f97316',
+    backgroundColor: COLORS.primary,
     alignItems: 'center',
     justifyContent: 'center',
     marginTop: 1,
   },
   modalStepBadgeText: {
-    color: '#fff',
+    color: COLORS.white,
     fontSize: 11,
     fontWeight: '800',
   },
   modalStepText: {
     flex: 1,
-    color: '#334155',
+    color: COLORS.textBody,
     fontSize: 13,
     lineHeight: 20,
   },
@@ -1581,14 +1412,14 @@ const styles = StyleSheet.create({
   closeBtn: {
     flex: 1,
     minHeight: 34,
-    borderRadius: 10,
+    borderRadius: THEME.radius.sm,
     borderWidth: 1,
-    borderColor: '#d1d5db',
+    borderColor: COLORS.borderStrong,
     alignItems: 'center',
     justifyContent: 'center',
   },
   closeBtnText: {
-    color: '#374151',
+    color: COLORS.textBody,
     fontWeight: '700',
     fontSize: 13,
   },
@@ -1608,10 +1439,10 @@ const styles = StyleSheet.create({
   imagePreviewWrap: {
     width: 100,
     height: 100,
-    borderRadius: 10,
+    borderRadius: THEME.radius.sm,
     overflow: 'hidden',
     borderWidth: 1,
-    borderColor: '#e5e7eb',
+    borderColor: COLORS.divider,
   },
   imagePreview: {
     width: '100%',
@@ -1625,41 +1456,41 @@ const styles = StyleSheet.create({
     width: 24,
     height: 24,
     borderRadius: 12,
-    backgroundColor: 'rgba(0,0,0,0.5)',
+    backgroundColor: COLORS.backdrop,
     alignItems: 'center',
     justifyContent: 'center',
   },
   imagePlaceholder: {
     width: 100,
     height: 100,
-    borderRadius: 10,
+    borderRadius: THEME.radius.sm,
     borderWidth: 1,
     borderStyle: 'dashed',
-    borderColor: '#d1d5db',
-    backgroundColor: '#f9fafb',
+    borderColor: COLORS.borderStrong,
+    backgroundColor: COLORS.surfaceAlt,
     alignItems: 'center',
     justifyContent: 'center',
     gap: 4,
   },
   imagePlaceholderText: {
     fontSize: 10,
-    color: '#9ca3af',
+    color: COLORS.textPlaceholder,
     fontWeight: '600',
   },
   uploadBtn: {
     flex: 1,
     minHeight: 40,
-    borderRadius: 10,
+    borderRadius: THEME.radius.sm,
     borderWidth: 1,
-    borderColor: '#fdba74',
-    backgroundColor: '#fff7ed',
+    borderColor: COLORS.primaryBorderStrong,
+    backgroundColor: COLORS.primarySoft,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
   },
   uploadBtnText: {
-    color: '#f97316',
+    color: COLORS.primary,
     fontWeight: '700',
     fontSize: 13,
   },

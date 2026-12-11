@@ -94,25 +94,26 @@ const detectIngredients = async (req, res) => {
     } catch (error) {
         const aiStatus = Number(error?.response?.status);
         const aiData = error?.response?.data;
-        const aiMessage = String(
+        const rawAiMessage = String(
             aiData?.error
             || aiData?.message
             || error?.message
-            || 'Lỗi server khi gọi AI service'
+            || ''
         );
 
-        console.error('❌ Lỗi API AI:', aiMessage);
+        console.error('❌ Lỗi API AI:', rawAiMessage);
         if (req.file && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
 
         // 502 when upstream AI service failed/unreachable, keep 4xx if AI explicitly returned client error.
-        const statusCode = Number.isInteger(aiStatus)
-            ? (aiStatus >= 400 && aiStatus < 500 ? aiStatus : 502)
-            : 502;
+        const isClientError = Number.isInteger(aiStatus) && aiStatus >= 400 && aiStatus < 500;
+        const statusCode = isClientError ? aiStatus : 502;
+        const userMessage = isClientError && rawAiMessage
+            ? rawAiMessage
+            : 'Tính năng nhận diện tạm thời gián đoạn. Vui lòng thử lại sau.';
 
         res.status(statusCode).json({
             status: 'error',
-            error: aiMessage,
-            source: 'ai-service',
+            error: userMessage,
         });
     }
 };

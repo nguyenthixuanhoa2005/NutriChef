@@ -81,7 +81,19 @@ const toStepsArray = (value) =>
     .split(/\n+/)
     .map((line) => String(line || '').trim())
     .filter(Boolean)
-    .map((content, index) => ({ step: index + 1, content }));
+    .map((line, index) => {
+      const pipeIndex = line.indexOf('|');
+      if (pipeIndex > 0) {
+        const content = line.slice(0, pipeIndex).trim();
+        const videoUrl = line.slice(pipeIndex + 1).trim();
+        if (content) {
+          return videoUrl
+            ? { step: index + 1, content, video_url: videoUrl }
+            : { step: index + 1, content };
+        }
+      }
+      return { step: index + 1, content: line };
+    });
 
 const validateSubmissionForm = (form) => {
   const nextErrors = {};
@@ -343,7 +355,7 @@ export default function RecipeSubmissionScreen({
               setForm((c) => ({ ...c, stepsText: v }));
               setErrors((prev) => ({ ...prev, stepsText: null }));
             }}
-            placeholder="Các bước nấu (mỗi dòng 1 bước)"
+            placeholder="Mỗi dòng 1 bước (tùy chọn thêm | link YouTube ở cuối dòng)"
             multiline
             error={Boolean(errors.stepsText)}
             errorText={errors.stepsText}

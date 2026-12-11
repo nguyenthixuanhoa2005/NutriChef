@@ -92,6 +92,7 @@ const PlanCard = ({ plan, onSelect, isSelected }) => {
 export default function UserUpgradeScreen({
   user: initialUser,
   usageCount,
+  isActive = true,
   onUserUpdate,
   onLogout,
   onNavigateHome,
@@ -114,6 +115,13 @@ export default function UserUpgradeScreen({
   const [timeLeft, setCountdown] = useState(600);
   const timerRef = useRef(null);
   const pollingRef = useRef(null);
+  const successModalTimerRef = useRef(null);
+
+  useEffect(() => () => {
+    clearInterval(timerRef.current);
+    clearInterval(pollingRef.current);
+    clearTimeout(successModalTimerRef.current);
+  }, []);
 
   const fetchProfile = useCallback(async () => {
     try {
@@ -143,10 +151,20 @@ export default function UserUpgradeScreen({
     }
   }, []);
 
+  const wasActiveRef = useRef(isActive);
+
   useEffect(() => {
     fetchPlans();
     fetchProfile();
   }, [fetchPlans, fetchProfile]);
+
+  useEffect(() => {
+    const wasActive = wasActiveRef.current;
+    wasActiveRef.current = isActive;
+    if (isActive && !wasActive) {
+      fetchProfile();
+    }
+  }, [fetchProfile, isActive]);
 
   useEffect(() => {
     if (showQR && timeLeft > 0) {
@@ -193,7 +211,11 @@ export default function UserUpgradeScreen({
     clearInterval(timerRef.current);
     clearInterval(pollingRef.current);
     setShowQR(false);
-    setShowSuccessModal(true);
+    clearTimeout(successModalTimerRef.current);
+    // Defer presenting the second modal so iOS finishes dismissing the QR modal cleanly.
+    successModalTimerRef.current = setTimeout(() => {
+      setShowSuccessModal(true);
+    }, 320);
   };
 
   const handleCloseSuccess = () => {
@@ -370,7 +392,12 @@ export default function UserUpgradeScreen({
         </View>
       </AppModal>
 
-      <Modal visible={showSuccessModal} transparent animationType="slide">
+      <Modal
+        visible={showSuccessModal}
+        transparent
+        animationType="slide"
+        onRequestClose={handleCloseSuccess}
+      >
         <View style={styles.modalOverlay}>
           <View style={styles.successCard}>
             <View style={styles.successIconCircle}>

@@ -1,9 +1,8 @@
 import React from 'react';
-import { Image, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Modal, Pressable, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Feather, Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { COLORS, THEME } from '../constants/theme';
-
-const BRAND_LOGO = require('../../assets/splash-icon.png');
+import { BrandLogo } from '../root/components/BrandLogo';
 
 const USER_NAV_ITEMS = [
   { key: 'home', label: 'Trang chủ', icon: { family: Feather, name: 'home' } },
@@ -45,18 +44,30 @@ export function AppHeader({
     <View style={styles.headerWrap}>
       <View style={styles.headerBar}>
         <View style={styles.brandWrap}>
-          <Image source={BRAND_LOGO} style={styles.brandLogoImage} resizeMode="contain" />
+          <BrandLogo size={40} style={styles.brandLogoImage} />
           <Text style={styles.brandText}>NutriChef</Text>
         </View>
 
         {isGuest ? (
           <View style={styles.headerActions}>
-            <Pressable onPress={onLoginPress} style={styles.ghostButton}>
+            <TouchableOpacity
+              onPress={onLoginPress}
+              activeOpacity={0.7}
+              hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}
+              accessibilityRole="button"
+              style={styles.ghostButton}
+            >
               <Text style={styles.ghostButtonText}>Đăng nhập</Text>
-            </Pressable>
-            <Pressable onPress={onSignupPress} style={styles.primaryButton}>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={onSignupPress}
+              activeOpacity={0.75}
+              hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}
+              accessibilityRole="button"
+              style={styles.primaryButton}
+            >
               <Text style={styles.primaryButtonText}>Đăng ký</Text>
-            </Pressable>
+            </TouchableOpacity>
           </View>
         ) : (
           <View style={styles.authenticatedActions}>
@@ -175,8 +186,7 @@ export function AppBottomNav({ activeKey = 'home', onTabPress, role = 'user', us
               </View>
               <Text
                 numberOfLines={1}
-                adjustsFontSizeToFit
-                minimumFontScale={0.82}
+                ellipsizeMode="tail"
                 style={[styles.navLabel, active && styles.navLabelActive]}
               >
                 {item.label}
@@ -205,7 +215,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 8,
     paddingHorizontal: 14,
-    paddingVertical: 10,
+    paddingVertical: 8,
   },
   brandWrap: {
     flexDirection: 'row',
@@ -229,6 +239,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
     marginLeft: 8,
+    flexShrink: 0,
+  },
+  buttonPressed: {
+    opacity: 0.72,
   },
   authenticatedActions: {
     flexDirection: 'row',
@@ -271,7 +285,11 @@ const styles = StyleSheet.create({
   },
   ghostButton: {
     minHeight: 36,
-    paddingHorizontal: 10,
+    paddingHorizontal: 11,
+    borderRadius: THEME.radius.sm,
+    borderWidth: 1,
+    borderColor: COLORS.primaryBorder,
+    backgroundColor: COLORS.surface,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -354,9 +372,10 @@ const styles = StyleSheet.create({
     padding: 1,
   },
   navLabel: {
+    width: '100%',
     marginTop: 3,
-    fontSize: 10.5,
-    lineHeight: 13,
+    fontSize: 10,
+    lineHeight: 14,
     fontFamily: THEME.fonts.medium,
     fontWeight: '600',
     color: COLORS.textMuted,

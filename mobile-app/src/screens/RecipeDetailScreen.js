@@ -4,20 +4,21 @@ import {
   ActivityIndicator,
   Alert,
   Animated,
-  Dimensions,
   FlatList,
   Image,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   Share,
   StyleSheet,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { createAudioPlayer } from 'expo-audio';
+import { createAudioPlayer, setAudioModeAsync } from 'expo-audio';
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 import { authRequest, request } from '../services/client';
 import {
@@ -28,8 +29,24 @@ import {
   THEME,
 } from '../root';
 import { getFriendlyErrorMessage } from '../utils/errorMessages';
+import YouTubeStepPlayer from '../components/YouTubeStepPlayer';
 
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
+const MAX_RECIPE_CACHE = 12;
+const USE_NATIVE_DRIVER = Platform.OS !== 'web';
+const recipeDetailCache = new Map();
+const recipeScrollOffsets = new Map();
+
+const setBoundedCache = (map, key, value) => {
+  if (!key) return;
+  if (map.has(key)) {
+    map.delete(key);
+  }
+  map.set(key, value);
+  if (map.size > MAX_RECIPE_CACHE) {
+    const oldestKey = map.keys().next().value;
+    map.delete(oldestKey);
+  }
+};
 
 const getShoppingListKey = (userId) => `nutrichef_shopping_list_${userId || 'guest'}`;
 const getPrepListKey = (userId) => `nutrichef_prep_status_${userId || 'guest'}`;
@@ -107,6 +124,7 @@ export default function RecipeDetailScreen({
   user,
   usageCount,
   onBack,
+  onCookingModeChange,
   onLoginPress,
   onNavigateHome,
   onNavigateSuggest,
@@ -117,12 +135,16 @@ export default function RecipeDetailScreen({
   onNavigateShopping,
   onRequestLogout,
 }) {
-  const [recipe, setRecipe] = useState(null);
-  const [loading, setLoading] = useState(false);
-  const [isFavorite, setIsFavorite] = useState(false);
+  const { width: rawWindowWidth } = useWindowDimensions();
+  const screenWidth = Math.max(320, Math.round(rawWindowWidth) || 375);
+
+  const cachedEntry = recipeId ? recipeDetailCache.get(String(recipeId)) : null;
+  const [recipe, setRecipe] = useState(() => cachedEntry?.recipe || null);
+  const [loading, setLoading] = useState(() => !cachedEntry?.recipe);
+  const [isFavorite, setIsFavorite] = useState(() => Boolean(cachedEntry?.isFavorite));
   const [submittingFavorite, setSubmittingFavorite] = useState(false);
 
-  const [ratings, setRatings] = useState([]);
+  const [ratings, setRatings] = useState(() => cachedEntry?.ratings || []);
   const [userScore, setUserScore] = useState(5);
   const [userComment, setUserComment] = useState('');
   const [submittingRating, setSubmittingRating] = useState(false);
@@ -149,12 +171,14 @@ export default function RecipeDetailScreen({
   const timerRef = useRef(null);
   const flatListRef = useRef(null);
   const scrollViewRef = useRef(null);
-  const lastScrollYRef = useRef(0);
+  const lastScrollYRef = useRef(recipeId ? recipeScrollOffsets.get(String(recipeId)) || 0 : 0);
   const wasActiveRef = useRef(isActive);
   const sheetTopRef = useRef(246);
   const sectionOffsetsRef = useRef({ ingredients: 0, steps: 0, reviews: 0 });
   const hasAutoStartedRef = useRef(false);
   const musicSoundRef = useRef(null);
+  const sfxPlayersRef = useRef(new Set());
+  const mountedRef = useRef(true);
   const lastHeroTapRef = useRef(0);
   const pulseAnim = useRef(new Animated.Value(1)).current;
   const heartBurstScale = useRef(new Animated.Value(0)).current;
@@ -174,13 +198,16 @@ export default function RecipeDetailScreen({
         console.error('Error stopping music', e);
       }
       musicSoundRef.current = null;
-      setMusicSound(null);
-      setCurrentMusic(null);
+      if (mountedRef.current) {
+        setMusicSound(null);
+        setCurrentMusic(null);
+      }
     }
   }, []);
 
   useEffect(() => {
     return () => {
+      mountedRef.current = false;
       clearInterval(timerRef.current);
       if (musicSoundRef.current) {
         try {
@@ -189,7 +216,19 @@ export default function RecipeDetailScreen({
         } catch {
           // Ignore unmount cleanup issues.
         }
+        musicSoundRef.current = null;
       }
+      sfxPlayersRef.current.forEach(({ player, subscription, timeoutId }) => {
+        clearTimeout(timeoutId);
+        try {
+          subscription?.remove?.();
+          player?.pause?.();
+          player?.remove?.();
+        } catch {
+          // Ignore sfx cleanup errors.
+        }
+      });
+      sfxPlayersRef.current.clear();
     };
   }, []);
 
@@ -203,8 +242,13 @@ export default function RecipeDetailScreen({
 
     try {
       setIsMusicLoading(true);
+      await setAudioModeAsync({
+        playsInSilentMode: true,
+        allowsRecording: false,
+      });
       const player = createAudioPlayer({ uri: track.url });
       player.loop = true;
+      player.volume = 0.75;
       player.play();
       setMusicSound(player);
       setCurrentMusic(track);
@@ -222,69 +266,116 @@ export default function RecipeDetailScreen({
 
   const playSound = async (type) => {
     try {
+      await setAudioModeAsync({
+        playsInSilentMode: true,
+        allowsRecording: false,
+      });
       const soundUrl =
         type === 'celebration'
           ? 'https://assets.mixkit.co/active_storage/sfx/2013/2013-preview.mp3'
           : 'https://assets.mixkit.co/active_storage/sfx/2568/2568-preview.mp3';
 
       const player = createAudioPlayer({ uri: soundUrl });
-      const subscription = player.addListener('playbackStatusUpdate', (status) => {
-        if (status.didJustFinish) {
-          subscription.remove();
+      const entry = { player, subscription: null, timeoutId: null };
+      const cleanup = () => {
+        clearTimeout(entry.timeoutId);
+        sfxPlayersRef.current.delete(entry);
+        try {
+          entry.subscription?.remove?.();
           player.remove();
+        } catch {
+          // Ignore cleanup errors.
+        }
+      };
+
+      entry.subscription = player.addListener('playbackStatusUpdate', (status) => {
+        if (status?.didJustFinish) {
+          cleanup();
         }
       });
+      entry.timeoutId = setTimeout(cleanup, 12000);
+      sfxPlayersRef.current.add(entry);
       player.play();
     } catch (error) {
       console.error('Failed to play sound', error);
     }
   };
 
+  const hasTimeLeft = timeLeft > 0;
+
   useEffect(() => {
-    if (cookingModeVisible && isTimerRunning && timeLeft > 0) {
-      Animated.loop(
+    if (cookingModeVisible && isTimerRunning && hasTimeLeft) {
+      const loop = Animated.loop(
         Animated.sequence([
-          Animated.timing(pulseAnim, { toValue: 1.04, duration: 550, useNativeDriver: true }),
-          Animated.timing(pulseAnim, { toValue: 1, duration: 550, useNativeDriver: true }),
+          Animated.timing(pulseAnim, { toValue: 1.04, duration: 550, useNativeDriver: USE_NATIVE_DRIVER }),
+          Animated.timing(pulseAnim, { toValue: 1, duration: 550, useNativeDriver: USE_NATIVE_DRIVER }),
         ])
-      ).start();
-    } else {
-      pulseAnim.setValue(1);
+      );
+      loop.start();
+      return () => {
+        loop.stop();
+        pulseAnim.setValue(1);
+      };
     }
-  }, [cookingModeVisible, isTimerRunning, pulseAnim, timeLeft]);
+
+    pulseAnim.setValue(1);
+    return undefined;
+  }, [cookingModeVisible, hasTimeLeft, isTimerRunning, pulseAnim]);
 
   const fetchRecipeDetail = useCallback(async () => {
     if (!recipeId) return;
+    const cacheKey = String(recipeId);
+    const existingCache = recipeDetailCache.get(cacheKey);
 
     try {
-      setLoading(true);
+      if (!existingCache?.recipe) {
+        setLoading(true);
+      }
       setActiveAnchorTab('overview');
-      lastScrollYRef.current = 0;
       hasAutoStartedRef.current = false;
       const data = await request(`/api/recipes/${recipeId}`);
-      setRecipe(data?.recipe || null);
+      if (!mountedRef.current) return;
 
+      const nextRecipe = data?.recipe || null;
+      setRecipe(nextRecipe);
+
+      let nextFavorite = false;
       if (!isGuest) {
         try {
           const favoriteStatus = await authRequest(`/api/recipes/${recipeId}/favorite-status`);
-          setIsFavorite(Boolean(favoriteStatus?.isFavorite));
+          nextFavorite = Boolean(favoriteStatus?.isFavorite);
         } catch {
-          setIsFavorite(false);
+          nextFavorite = false;
         }
-      } else {
-        setIsFavorite(false);
       }
+      if (!mountedRef.current) return;
+      setIsFavorite(nextFavorite);
 
       const ratingsData = await request(`/api/recipes/${recipeId}/ratings`);
-      setRatings(ratingsData?.ratings || []);
+      if (!mountedRef.current) return;
+      const nextRatings = ratingsData?.ratings || [];
+      setRatings(nextRatings);
+
+      if (nextRecipe) {
+        setBoundedCache(recipeDetailCache, cacheKey, {
+          recipe: nextRecipe,
+          isFavorite: nextFavorite,
+          ratings: nextRatings,
+        });
+      }
     } catch (error) {
-      Alert.alert(
-        'Không thể tải công thức',
-        getFriendlyErrorMessage(error, 'Không thể tải chi tiết công thức.')
-      );
-      setRecipe(null);
+      if (!mountedRef.current) return;
+      if (!existingCache?.recipe) {
+        Alert.alert(
+          'Không thể tải công thức',
+          getFriendlyErrorMessage(error, 'Không thể tải chi tiết công thức.')
+        );
+        setRecipe(null);
+      }
     } finally {
-      setLoading(false);
+      if (mountedRef.current) {
+        setLoading(false);
+      }
     }
   }, [isGuest, recipeId]);
 
@@ -453,9 +544,19 @@ export default function RecipeDetailScreen({
     }
   }, [allIngredientsReady, autoStartCooking, cookingModeVisible, recipe, startCooking]);
 
+  useEffect(() => {
+    const savedOffset = recipeId ? recipeScrollOffsets.get(String(recipeId)) || 0 : 0;
+    lastScrollYRef.current = savedOffset;
+    if (savedOffset > 0 && recipe) {
+      requestAnimationFrame(() => {
+        scrollViewRef.current?.scrollTo({ y: savedOffset, animated: false });
+      });
+    }
+  }, [recipeId, Boolean(recipe)]);
+
   // --- Timer Logic ---
   useEffect(() => {
-    if (cookingModeVisible && isTimerRunning && timeLeft > 0) {
+    if (cookingModeVisible && isTimerRunning && hasTimeLeft) {
       timerRef.current = setInterval(() => {
         setTimeLeft((prev) => Math.max(0, prev - 1));
       }, 1000);
@@ -463,7 +564,7 @@ export default function RecipeDetailScreen({
       clearInterval(timerRef.current);
     }
     return () => clearInterval(timerRef.current);
-  }, [cookingModeVisible, isTimerRunning, timeLeft]);
+  }, [cookingModeVisible, hasTimeLeft, isTimerRunning]);
 
   const handleSkipTimer = () => {
     setTimeLeft(0);
@@ -490,7 +591,7 @@ export default function RecipeDetailScreen({
 
   const handleScroll = (event) => {
     const xOffset = event.nativeEvent.contentOffset.x;
-    const index = Math.round(xOffset / SCREEN_WIDTH);
+    const index = Math.round(xOffset / screenWidth);
     if (index !== currentStepIndex && index >= 0 && index < steps.length) {
       setCurrentStepIndex(index);
       if (showCookingGuide) setShowCookingGuide(false);
@@ -507,10 +608,16 @@ export default function RecipeDetailScreen({
   };
 
   useEffect(() => {
+    onCookingModeChange?.(Boolean(cookingModeVisible));
     if (!cookingModeVisible) {
+      setMusicModalVisible(false);
       stopMusic();
     }
-  }, [cookingModeVisible, stopMusic]);
+  }, [cookingModeVisible, onCookingModeChange, stopMusic]);
+
+  useEffect(() => () => {
+    onCookingModeChange?.(false);
+  }, [onCookingModeChange]);
 
   const handleShareRecipe = async () => {
     if (!recipe) return;
@@ -537,12 +644,12 @@ export default function RecipeDetailScreen({
         toValue: 1.25,
         friction: 4,
         tension: 90,
-        useNativeDriver: true,
+        useNativeDriver: USE_NATIVE_DRIVER,
       }),
       Animated.timing(heartBurstOpacity, {
         toValue: 0,
         duration: 620,
-        useNativeDriver: true,
+        useNativeDriver: USE_NATIVE_DRIVER,
       }),
     ]).start();
   };
@@ -840,11 +947,16 @@ export default function RecipeDetailScreen({
       <View style={styles.mainWrapper}>
         <ScrollView
           ref={scrollViewRef}
+          style={styles.detailScroll}
           contentContainerStyle={styles.scrollContent}
           showsVerticalScrollIndicator={false}
           scrollEventThrottle={64}
           onScroll={(event) => {
-            lastScrollYRef.current = event.nativeEvent.contentOffset.y;
+            const y = event.nativeEvent.contentOffset.y;
+            lastScrollYRef.current = y;
+            if (recipeId) {
+              setBoundedCache(recipeScrollOffsets, String(recipeId), y);
+            }
           }}
         >
           {/* Full-bleed Hero Image with Floating Header Controls (Double-tap to favorite) */}
@@ -1226,6 +1338,13 @@ export default function RecipeDetailScreen({
                       <Text style={[styles.stepCardText, isStepDone && styles.stepCardTextDone]}>
                         {item?.content || ''}
                       </Text>
+
+                      {item?.video_url ? (
+                        <YouTubeStepPlayer
+                          videoUrl={item.video_url}
+                          label={`Video hướng dẫn bước ${stepNumber}`}
+                        />
+                      ) : null}
                     </Pressable>
                   );
                 })
@@ -1353,74 +1472,176 @@ export default function RecipeDetailScreen({
         visible={cookingModeVisible && isActive}
         animationType="slide"
         presentationStyle="fullScreen"
+        onRequestClose={() => {
+          setMusicModalVisible(false);
+          stopMusic();
+          setCookingModeVisible(false);
+        }}
       >
         <SafeAreaView style={styles.cookingScreen}>
           {!isCompleted ? (
             <>
-              <View style={styles.cookingHeader}>
-                <Pressable
-                  onPress={() => {
-                    stopMusic();
-                    setCookingModeVisible(false);
-                  }}
-                  style={styles.closeCookingBtn}
-                >
-                  <Feather name="x" size={24} color={COLORS.textHeading} />
-                </Pressable>
-                <View style={styles.cookingHeaderCenter}>
+              <View style={styles.cookingTopSection}>
+                <View style={styles.cookingHeader}>
+                  <Pressable
+                    onPress={() => {
+                      stopMusic();
+                      setCookingModeVisible(false);
+                    }}
+                    style={styles.cookingHeaderBtn}
+                  >
+                    <Feather name="x" size={22} color={COLORS.textHeading} />
+                  </Pressable>
                   <Text style={styles.cookingTitle} numberOfLines={1}>
                     {recipe?.title}
                   </Text>
-                  <Text style={styles.cookingStepCounter}>
-                    Bước {currentStepIndex + 1} / {Math.max(1, steps.length)}
-                  </Text>
-                </View>
-                <Pressable onPress={toggleMusicModal} style={styles.musicToggleBtn}>
-                  <MaterialCommunityIcons
-                    name={currentMusic ? 'music-note' : 'music-note-off'}
-                    size={24}
-                    color={currentMusic ? COLORS.primary : COLORS.textPlaceholder}
-                  />
-                  {currentMusic ? <View style={styles.musicActiveDot} /> : null}
-                </Pressable>
-              </View>
-
-              <View style={styles.premiumTimerWrap}>
-                <Animated.View style={[styles.timerFrame, { transform: [{ scale: pulseAnim }] }]}>
-                  <Text style={[styles.timerTextMain, timeLeft < 60 && styles.timerDanger]}>
-                    {formatTime(timeLeft)}
-                  </Text>
-                  <Text style={styles.timerSubText}>THỜI GIAN CÒN LẠI</Text>
-                </Animated.View>
-
-                {timeLeft > 0 ? (
-                  <View style={styles.timerControlsRow}>
-                    <Pressable onPress={handleToggleTimer} style={styles.controlCircleBtn}>
-                      <MaterialCommunityIcons
-                        name={isTimerRunning ? 'pause' : 'play'}
-                        size={26}
-                        color={COLORS.white}
-                      />
-                    </Pressable>
-                    <Pressable
-                      onPress={handleAddMinute}
-                      style={[styles.controlCircleBtn, styles.addMinBtnStyle]}
-                    >
-                      <Text style={styles.addMinBtnText}>+1p</Text>
-                    </Pressable>
-                    <Pressable
-                      onPress={handleSkipTimer}
-                      style={[styles.controlCircleBtn, styles.skipBtnStyle]}
-                    >
-                      <MaterialCommunityIcons name="skip-next" size={26} color={COLORS.white} />
-                    </Pressable>
-                  </View>
-                ) : (
-                  <Pressable onPress={finishCooking} style={styles.timerFinishActionBtn}>
-                    <MaterialCommunityIcons name="check-circle" size={22} color={COLORS.white} />
-                    <Text style={styles.timerFinishActionBtnText}>HOÀN THÀNH</Text>
+                  <Pressable
+                    onPress={toggleMusicModal}
+                    style={[
+                      styles.cookingHeaderBtn,
+                      (musicModalVisible || currentMusic) && styles.cookingHeaderBtnActive,
+                    ]}
+                  >
+                    <MaterialCommunityIcons
+                      name={currentMusic ? 'music-note' : 'music-note-off'}
+                      size={22}
+                      color={currentMusic || musicModalVisible ? COLORS.primary : COLORS.textMuted}
+                    />
+                    {currentMusic ? <View style={styles.musicActiveDot} /> : null}
                   </Pressable>
-                )}
+                </View>
+
+                {/* Inline Top Music Panel (always stays at top, never drops to bottom) */}
+                {musicModalVisible ? (
+                  <View style={styles.musicTopPanel}>
+                    <View style={styles.musicHeader}>
+                      <View style={styles.musicHeaderLeft}>
+                        <MaterialCommunityIcons name="music-note" size={16} color={COLORS.primary} />
+                        <Text style={styles.musicTitle}>Nhạc nấu ăn thư giãn</Text>
+                      </View>
+                      <View style={styles.musicHeaderActions}>
+                        {currentMusic ? (
+                          <Pressable style={styles.stopMusicInlineBtn} onPress={stopMusic}>
+                            <MaterialCommunityIcons name="stop" size={13} color={COLORS.danger} />
+                            <Text style={styles.stopMusicInlineText}>Tắt nhạc</Text>
+                          </Pressable>
+                        ) : null}
+                        <Pressable onPress={toggleMusicModal} hitSlop={10} style={styles.musicCloseBtn}>
+                          <Feather name="chevron-up" size={18} color={COLORS.textMuted} />
+                        </Pressable>
+                      </View>
+                    </View>
+
+                    <View style={styles.musicList}>
+                      {RELAXING_MUSIC_LIST.map((track) => {
+                        const isPlayingThis = currentMusic?.id === track.id;
+                        return (
+                          <Pressable
+                            key={track.id}
+                            style={[styles.musicItem, isPlayingThis && styles.musicItemActive]}
+                            onPress={() => playMusic(track)}
+                          >
+                            <MaterialCommunityIcons
+                              name={isPlayingThis ? 'pause-circle' : 'play-circle'}
+                              size={24}
+                              color={isPlayingThis ? COLORS.primary : COLORS.textDisabled}
+                            />
+                            <Text
+                              style={[
+                                styles.musicItemText,
+                                isPlayingThis && styles.musicItemTextActive,
+                              ]}
+                              numberOfLines={1}
+                            >
+                              {track.title}
+                            </Text>
+                            {isPlayingThis ? (
+                              <View style={styles.musicPlayingBadge}>
+                                <MaterialCommunityIcons name="volume-high" size={13} color={COLORS.primary} />
+                                <Text style={styles.musicPlayingText}>Đang phát</Text>
+                              </View>
+                            ) : null}
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+
+                    {isMusicLoading ? (
+                      <View style={styles.musicLoadingOverlay}>
+                        <ActivityIndicator color={COLORS.primary} size="small" />
+                      </View>
+                    ) : null}
+                  </View>
+                ) : currentMusic ? (
+                  <Pressable style={styles.musicNowPlayingBar} onPress={toggleMusicModal}>
+                    <MaterialCommunityIcons name="music-note" size={15} color={COLORS.primary} />
+                    <Text style={styles.musicNowPlayingText} numberOfLines={1}>
+                      Đang phát: {currentMusic.title}
+                    </Text>
+                    <Pressable
+                      onPress={(e) => {
+                        e.stopPropagation();
+                        stopMusic();
+                      }}
+                      hitSlop={8}
+                      style={styles.musicNowPlayingStop}
+                    >
+                      <Feather name="x" size={14} color={COLORS.textMuted} />
+                    </Pressable>
+                  </Pressable>
+                ) : null}
+
+                <View style={styles.cookingProgressBarTrack}>
+                  <View
+                    style={[
+                      styles.cookingProgressBarFill,
+                      { width: `${((currentStepIndex + 1) / Math.max(1, steps.length)) * 100}%` },
+                    ]}
+                  />
+                </View>
+
+                <View style={styles.cookingTimerRow}>
+                  <Animated.View
+                    style={[
+                      styles.timerPill,
+                      timeLeft < 60 && styles.timerPillDanger,
+                      { transform: [{ scale: pulseAnim }] },
+                    ]}
+                  >
+                    <MaterialCommunityIcons
+                      name="timer-outline"
+                      size={18}
+                      color={timeLeft < 60 ? COLORS.danger : COLORS.primary}
+                    />
+                    <Text style={[styles.timerTextMain, timeLeft < 60 && styles.timerDanger]}>
+                      {formatTime(timeLeft)}
+                    </Text>
+                  </Animated.View>
+
+                  {timeLeft > 0 ? (
+                    <View style={styles.timerControlsRow}>
+                      <Pressable onPress={handleToggleTimer} style={styles.timerPlayBtn}>
+                        <MaterialCommunityIcons
+                          name={isTimerRunning ? 'pause' : 'play'}
+                          size={20}
+                          color={COLORS.white}
+                        />
+                      </Pressable>
+                      <Pressable onPress={handleAddMinute} style={styles.timerChipBtn}>
+                        <Text style={styles.timerChipBtnText}>+1 phút</Text>
+                      </Pressable>
+                      <Pressable onPress={handleSkipTimer} style={styles.timerChipBtn}>
+                        <MaterialCommunityIcons name="skip-next" size={16} color={COLORS.textMuted} />
+                        <Text style={styles.timerChipBtnText}>Bỏ qua</Text>
+                      </Pressable>
+                    </View>
+                  ) : (
+                    <Pressable onPress={finishCooking} style={styles.timerFinishActionBtn}>
+                      <MaterialCommunityIcons name="check-circle" size={16} color={COLORS.white} />
+                      <Text style={styles.timerFinishActionBtnText}>Hoàn thành</Text>
+                    </Pressable>
+                  )}
+                </View>
               </View>
 
               <View style={styles.flashcardContainer}>
@@ -1429,93 +1650,142 @@ export default function RecipeDetailScreen({
                   data={steps}
                   horizontal
                   pagingEnabled
+                  bounces={false}
+                  directionalLockEnabled
+                  nestedScrollEnabled
                   showsHorizontalScrollIndicator={false}
+                  style={styles.cookingFlatList}
+                  onScrollBeginDrag={() => {
+                    if (showCookingGuide) setShowCookingGuide(false);
+                  }}
                   onMomentumScrollEnd={handleScroll}
                   getItemLayout={(_, index) => ({
-                    length: SCREEN_WIDTH,
-                    offset: SCREEN_WIDTH * index,
+                    length: screenWidth,
+                    offset: screenWidth * index,
                     index,
                   })}
                   onScrollToIndexFailed={() => {}}
                   keyExtractor={(_, index) => `step-card-${index}`}
                   renderItem={({ item, index }) => (
-                    <View style={styles.flashcardWrapper}>
+                    <View style={[styles.flashcardWrapper, { width: screenWidth }]}>
                       <View style={styles.flashcardPremium}>
-                        <View style={styles.stepBadgeMain}>
-                          <Text style={styles.stepBadgeTextMain}>{index + 1}</Text>
+                        <View style={styles.stepHeaderInline}>
+                          <View style={styles.stepHeaderLeft}>
+                            <View style={styles.stepBadgeMain}>
+                              <Text style={styles.stepBadgeTextMain}>{index + 1}</Text>
+                            </View>
+                            <Text style={styles.stepLabelMain}>
+                              Bước {index + 1} / {steps.length}
+                            </Text>
+                          </View>
                         </View>
-                        <Text style={styles.stepLabelMain}>
-                          BƯỚC {index + 1} / {steps.length}
-                        </Text>
-                        <ScrollView contentContainerStyle={styles.premiumCardBody}>
+
+                        <ScrollView
+                          style={styles.premiumCardScroll}
+                          contentContainerStyle={styles.premiumCardBody}
+                          showsVerticalScrollIndicator={false}
+                          nestedScrollEnabled
+                        >
                           <Text style={styles.premiumCardContent}>{item.content}</Text>
+                          {item?.video_url ? (
+                            <YouTubeStepPlayer
+                              videoUrl={item.video_url}
+                              label={`Video hướng dẫn bước ${index + 1}`}
+                              large
+                            />
+                          ) : null}
                         </ScrollView>
-                        {index === steps.length - 1 ? (
-                          <Pressable onPress={finishCooking} style={styles.finishBtn}>
-                            <Text style={styles.finishBtnText}>HOÀN THÀNH MÓN ĂN</Text>
-                          </Pressable>
-                        ) : null}
                       </View>
                     </View>
                   )}
                 />
 
                 {showCookingGuide ? (
-                  <View pointerEvents="none" style={styles.guideOverlay}>
-                    <View style={styles.guideContent}>
-                      <MaterialCommunityIcons name="gesture-swipe-horizontal" size={56} color={COLORS.white} />
-                      <Text style={styles.guideText}>Vuốt ngang hoặc bấm nút để chuyển bước</Text>
-                    </View>
+                  <View style={styles.guideHintWrap} pointerEvents="box-none">
+                    <Pressable
+                      style={styles.guideHintPill}
+                      onPress={() => setShowCookingGuide(false)}
+                    >
+                      <View style={styles.guideHintIconCircle}>
+                        <MaterialCommunityIcons
+                          name="gesture-swipe-horizontal"
+                          size={18}
+                          color={COLORS.primary}
+                        />
+                      </View>
+                      <Text style={styles.guideHintText}>
+                        Vuốt ngang hoặc bấm nút để chuyển bước
+                      </Text>
+                      <Feather name="x" size={15} color={COLORS.textPlaceholder} />
+                    </Pressable>
                   </View>
                 ) : null}
               </View>
 
               {/* Bottom Navigation & Progress Dots */}
-              <View style={styles.cookingFooterNav}>
-                <Pressable
-                  style={[styles.stepNavBtn, currentStepIndex === 0 && styles.stepNavBtnDisabled]}
-                  onPress={() => handleGoToCookingStep(currentStepIndex - 1)}
-                  disabled={currentStepIndex === 0}
-                >
-                  <Feather
-                    name="chevron-left"
-                    size={18}
-                    color={currentStepIndex === 0 ? COLORS.textPlaceholder : COLORS.text}
-                  />
-                  <Text
-                    style={[
-                      styles.stepNavBtnText,
-                      currentStepIndex === 0 && styles.stepNavBtnTextDisabled,
-                    ]}
-                  >
-                    Trước
-                  </Text>
-                </Pressable>
-
-                <View style={styles.progressDotsRow}>
-                  {steps.map((_, i) => (
-                    <View
-                      key={`dot-${i}`}
-                      style={[styles.dotPremium, i === currentStepIndex && styles.dotActivePremium]}
-                    />
-                  ))}
-                </View>
-
+              <View
+                style={[
+                  styles.cookingFooterNav,
+                  currentStepIndex >= steps.length - 1 && styles.cookingFooterNavCenter,
+                ]}
+              >
                 {currentStepIndex < steps.length - 1 ? (
-                  <Pressable
-                    style={[styles.stepNavBtn, styles.stepNavBtnPrimary]}
-                    onPress={() => handleGoToCookingStep(currentStepIndex + 1)}
-                  >
-                    <Text style={styles.stepNavBtnPrimaryText}>Tiếp</Text>
-                    <Feather name="chevron-right" size={18} color={COLORS.white} />
-                  </Pressable>
+                  <>
+                    <Pressable
+                      style={[styles.stepNavBtnPrev, currentStepIndex === 0 && styles.stepNavBtnDisabled]}
+                      onPress={() => handleGoToCookingStep(currentStepIndex - 1)}
+                      disabled={currentStepIndex === 0}
+                    >
+                      <View
+                        style={[
+                          styles.stepNavIconCirclePrev,
+                          currentStepIndex === 0 && styles.stepNavIconCircleDisabled,
+                        ]}
+                      >
+                        <Feather
+                          name="arrow-left"
+                          size={16}
+                          color={currentStepIndex === 0 ? COLORS.textPlaceholder : COLORS.textHeading}
+                        />
+                      </View>
+                      <Text
+                        style={[
+                          styles.stepNavBtnPrevText,
+                          currentStepIndex === 0 && styles.stepNavBtnTextDisabled,
+                        ]}
+                      >
+                        Trước
+                      </Text>
+                    </Pressable>
+
+                    <View style={styles.progressDotsRow}>
+                      {steps.map((_, i) => (
+                        <View
+                          key={`dot-${i}`}
+                          style={[styles.dotPremium, i === currentStepIndex && styles.dotActivePremium]}
+                        />
+                      ))}
+                    </View>
+
+                    <Pressable
+                      style={styles.stepNavBtnNext}
+                      onPress={() => handleGoToCookingStep(currentStepIndex + 1)}
+                    >
+                      <Text style={styles.stepNavBtnNextText}>Tiếp</Text>
+                      <View style={styles.stepNavIconCircleNext}>
+                        <Feather name="arrow-right" size={16} color={COLORS.white} />
+                      </View>
+                    </Pressable>
+                  </>
                 ) : (
                   <Pressable
-                    style={[styles.stepNavBtn, styles.stepNavBtnSuccess]}
+                    style={[styles.stepNavBtnNext, styles.stepNavBtnSuccess, styles.stepNavBtnFinishCenter]}
                     onPress={finishCooking}
                   >
-                    <Text style={styles.stepNavBtnPrimaryText}>Xong</Text>
-                    <Feather name="check" size={16} color={COLORS.white} />
+                    <Text style={styles.stepNavBtnNextText}>Hoàn thành</Text>
+                    <View style={styles.stepNavIconCircleNext}>
+                      <Feather name="check" size={16} color={COLORS.white} />
+                    </View>
                   </Pressable>
                 )}
               </View>
@@ -1553,64 +1823,6 @@ export default function RecipeDetailScreen({
           )}
         </SafeAreaView>
       </Modal>
-
-      {/* --- Music Selection Modal --- */}
-      <Modal
-        visible={musicModalVisible}
-        transparent
-        animationType="fade"
-        onRequestClose={toggleMusicModal}
-      >
-        <Pressable style={styles.musicModalBackdrop} onPress={toggleMusicModal}>
-          <Pressable style={styles.musicCard} onPress={(e) => e.stopPropagation()}>
-            <View style={styles.musicHeader}>
-              <Text style={styles.musicTitle}>Nhạc thư giãn nấu ăn</Text>
-              <Pressable onPress={toggleMusicModal}>
-                <Feather name="x" size={20} color={COLORS.textMuted} />
-              </Pressable>
-            </View>
-
-            <View style={styles.musicList}>
-              {RELAXING_MUSIC_LIST.map((track) => (
-                <Pressable
-                  key={track.id}
-                  style={[styles.musicItem, currentMusic?.id === track.id && styles.musicItemActive]}
-                  onPress={() => playMusic(track)}
-                >
-                  <MaterialCommunityIcons
-                    name={currentMusic?.id === track.id ? 'pause-circle' : 'play-circle'}
-                    size={32}
-                    color={currentMusic?.id === track.id ? COLORS.primary : COLORS.textDisabled}
-                  />
-                  <Text
-                    style={[
-                      styles.musicItemText,
-                      currentMusic?.id === track.id && styles.musicItemTextActive,
-                    ]}
-                  >
-                    {track.title}
-                  </Text>
-                  {currentMusic?.id === track.id ? (
-                    <MaterialCommunityIcons name="volume-high" size={18} color={COLORS.primary} />
-                  ) : null}
-                </Pressable>
-              ))}
-            </View>
-
-            {currentMusic ? (
-              <Pressable style={styles.stopMusicBtn} onPress={stopMusic}>
-                <Text style={styles.stopMusicBtnText}>Tắt nhạc</Text>
-              </Pressable>
-            ) : null}
-
-            {isMusicLoading ? (
-              <View style={styles.musicLoadingOverlay}>
-                <ActivityIndicator color={COLORS.primary} />
-              </View>
-            ) : null}
-          </Pressable>
-        </Pressable>
-      </Modal>
     </ScreenShell>
   );
 }
@@ -1620,8 +1832,11 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: COLORS.surface,
   },
+  detailScroll: {
+    flex: 1,
+  },
   scrollContent: {
-    paddingBottom: 108,
+    paddingBottom: 28,
   },
   emptyHeaderRow: {
     paddingHorizontal: 14,
@@ -2247,10 +2462,6 @@ const styles = StyleSheet.create({
     lineHeight: 20,
   },
   stickyBottomBar: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    bottom: 0,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -2260,7 +2471,6 @@ const styles = StyleSheet.create({
     borderTopColor: COLORS.border,
     paddingHorizontal: 16,
     paddingVertical: 11,
-    ...THEME.shadow.elevated,
   },
   stickyBottomInfo: {
     flex: 1,
@@ -2296,192 +2506,386 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: COLORS.surface,
   },
-  cookingHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    height: 60,
+  cookingTopSection: {
+    backgroundColor: COLORS.surface,
     borderBottomWidth: 1,
     borderBottomColor: COLORS.borderSubtle,
   },
-  closeCookingBtn: {
-    padding: 8,
-  },
-  cookingHeaderCenter: {
-    flex: 1,
+  cookingHeader: {
+    flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    gap: 8,
   },
-  cookingTitle: {
-    fontSize: 15.5,
-    fontWeight: '800',
-    color: COLORS.textHeading,
-  },
-  cookingStepCounter: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: COLORS.primaryDark,
-    marginTop: 2,
-  },
-  premiumTimerWrap: {
-    alignItems: 'center',
-    paddingVertical: 18,
-    backgroundColor: COLORS.surface,
-  },
-  timerFrame: {
-    width: 144,
-    height: 144,
-    borderRadius: 72,
-    borderWidth: 6,
-    borderColor: COLORS.primary,
+  cookingHeaderBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
+    position: 'relative',
+    backgroundColor: COLORS.background,
+  },
+  cookingHeaderBtnActive: {
     backgroundColor: COLORS.primarySoft,
-    ...THEME.shadow.accent,
+    borderWidth: 1,
+    borderColor: COLORS.primaryBorder,
+  },
+  cookingTitle: {
+    flex: 1,
+    fontSize: 21,
+    fontWeight: '900',
+    color: COLORS.textHeading,
+    textAlign: 'center',
+    letterSpacing: -0.3,
+  },
+  cookingProgressBarTrack: {
+    height: 3,
+    backgroundColor: COLORS.borderSubtle,
+    marginHorizontal: 16,
+    borderRadius: 99,
+    overflow: 'hidden',
+    marginBottom: 8,
+  },
+  cookingProgressBarFill: {
+    height: '100%',
+    backgroundColor: COLORS.primary,
+    borderRadius: 99,
+  },
+  cookingTimerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    gap: 10,
+    backgroundColor: COLORS.surface,
+    borderTopWidth: 1,
+    borderColor: COLORS.borderSubtle,
+  },
+  timerPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 99,
+    backgroundColor: COLORS.primarySoft,
+    borderWidth: 1.5,
+    borderColor: COLORS.primaryBorder,
+  },
+  timerPillDanger: {
+    backgroundColor: '#FFF1F0',
+    borderColor: COLORS.danger,
   },
   timerTextMain: {
-    fontSize: 38,
+    fontSize: 20,
     fontWeight: '900',
     color: COLORS.textHeading,
     fontVariant: ['tabular-nums'],
-  },
-  timerSubText: {
-    fontSize: 10,
-    fontWeight: '800',
-    color: COLORS.textMuted,
-    marginTop: 3,
+    lineHeight: 24,
   },
   timerDanger: {
     color: COLORS.danger,
   },
   timerControlsRow: {
     flexDirection: 'row',
-    gap: 16,
-    marginTop: 18,
+    alignItems: 'center',
+    gap: 8,
   },
-  controlCircleBtn: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
+  timerPlayBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
     backgroundColor: COLORS.primary,
     alignItems: 'center',
     justifyContent: 'center',
     ...THEME.shadow.card,
   },
-  addMinBtnStyle: {
-    backgroundColor: COLORS.primarySoft,
+  timerChipBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 99,
+    backgroundColor: COLORS.surfaceMuted,
     borderWidth: 1,
-    borderColor: COLORS.primaryBorder,
+    borderColor: COLORS.borderSubtle,
   },
-  addMinBtnText: {
-    fontSize: 13.5,
-    fontWeight: '800',
-    color: COLORS.primaryDark,
-  },
-  skipBtnStyle: {
-    backgroundColor: COLORS.textMuted,
+  timerChipBtnText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: COLORS.textMuted,
   },
   flashcardContainer: {
     flex: 1,
     position: 'relative',
+    backgroundColor: COLORS.surface,
+  },
+  cookingFlatList: {
+    flex: 1,
   },
   flashcardWrapper: {
-    width: SCREEN_WIDTH,
-    paddingHorizontal: 20,
-    paddingVertical: 10,
+    flex: 1,
   },
   flashcardPremium: {
     flex: 1,
     backgroundColor: COLORS.surface,
-    borderRadius: 28,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    padding: 24,
+    paddingHorizontal: 16,
+    paddingTop: 14,
+    paddingBottom: 4,
+  },
+  stepHeaderInline: {
+    flexDirection: 'row',
     alignItems: 'center',
-    ...THEME.shadow.card,
+    justifyContent: 'space-between',
+    gap: 10,
+    marginBottom: 12,
+  },
+  stepHeaderLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
   },
   stepBadgeMain: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+    width: 32,
+    height: 32,
+    borderRadius: 10,
     backgroundColor: COLORS.primary,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 8,
   },
   stepBadgeTextMain: {
     color: COLORS.white,
-    fontSize: 20,
+    fontSize: 15,
     fontWeight: '900',
   },
   stepLabelMain: {
-    fontSize: 12,
+    fontSize: 15,
     fontWeight: '800',
+    color: COLORS.textHeading,
+    letterSpacing: 0.2,
+  },
+  stepDoneToggleBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 99,
+    backgroundColor: COLORS.primarySoft,
+    borderWidth: 1,
+    borderColor: COLORS.primaryBorder,
+  },
+  stepDoneToggleBtnActive: {
+    backgroundColor: COLORS.success,
+    borderColor: COLORS.success,
+  },
+  stepDoneToggleText: {
+    fontSize: 12.5,
+    fontWeight: '700',
     color: COLORS.primaryDark,
-    letterSpacing: 1.5,
-    marginBottom: 16,
+  },
+  stepDoneToggleTextActive: {
+    color: COLORS.white,
+  },
+  premiumCardScroll: {
+    flex: 1,
+    width: '100%',
   },
   premiumCardBody: {
-    flexGrow: 1,
-    justifyContent: 'center',
+    paddingBottom: 20,
+    gap: 14,
   },
   premiumCardContent: {
-    fontSize: 22,
+    fontSize: 19,
     fontWeight: '700',
     color: COLORS.textHeading,
-    textAlign: 'center',
-    lineHeight: 34,
+    textAlign: 'left',
+    lineHeight: 29,
   },
-  finishBtn: {
-    backgroundColor: COLORS.success,
-    paddingHorizontal: 28,
-    paddingVertical: 14,
-    borderRadius: 99,
-    marginTop: 18,
+  stepIngredientsCard: {
+    backgroundColor: COLORS.background,
+    borderRadius: 16,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: COLORS.borderSubtle,
+    gap: 10,
   },
-  finishBtnText: {
-    color: COLORS.white,
-    fontSize: 14,
-    fontWeight: '900',
-    letterSpacing: 0.8,
+  stepSectionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  stepSectionTitle: {
+    fontSize: 13.5,
+    fontWeight: '800',
+    color: COLORS.textHeading,
+  },
+  stepIngredientsGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  stepIngredientChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: COLORS.surface,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  stepIngredientName: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: COLORS.text,
+    maxWidth: 140,
+  },
+  stepIngredientAmount: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: COLORS.primary,
+  },
+  nextStepPreviewCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    backgroundColor: COLORS.primarySoft,
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderWidth: 1,
+    borderColor: COLORS.primaryBorder,
+  },
+  nextStepPreviewLeft: {
+    flex: 1,
+    gap: 3,
+  },
+  nextStepPreviewLabel: {
+    fontSize: 11.5,
+    fontWeight: '800',
+    color: COLORS.primaryDark,
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+  },
+  nextStepPreviewText: {
+    fontSize: 13.5,
+    fontWeight: '600',
+    color: COLORS.textHeading,
+    lineHeight: 19,
+  },
+  nextStepPreviewArrow: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: COLORS.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  finalStepTipCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: '#ECFDF5',
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+  },
+  finalStepTipText: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#065F46',
+    lineHeight: 18,
   },
   cookingFooterNav: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 20,
-    paddingVertical: 14,
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    paddingBottom: 16,
     gap: 10,
+    borderTopWidth: 1,
+    borderTopColor: COLORS.borderSubtle,
+    backgroundColor: COLORS.surface,
   },
-  stepNavBtn: {
+  cookingFooterNavCenter: {
+    justifyContent: 'center',
+  },
+  stepNavBtnFinishCenter: {
+    paddingLeft: 26,
+    paddingRight: 10,
+    minWidth: 190,
+    justifyContent: 'center',
+  },
+  stepNavBtnPrev: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: 12,
+    gap: 8,
+    height: 46,
+    paddingLeft: 8,
+    paddingRight: 16,
+    borderRadius: 99,
     backgroundColor: COLORS.surfaceMuted,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  stepNavIconCirclePrev: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: COLORS.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stepNavIconCircleDisabled: {
+    backgroundColor: 'transparent',
   },
   stepNavBtnDisabled: {
     opacity: 0.45,
+    borderColor: COLORS.borderSubtle,
   },
-  stepNavBtnText: {
-    fontSize: 13.5,
-    fontWeight: '700',
-    color: COLORS.text,
+  stepNavBtnPrevText: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: COLORS.textHeading,
   },
   stepNavBtnTextDisabled: {
     color: COLORS.textPlaceholder,
   },
-  stepNavBtnPrimary: {
+  stepNavBtnNext: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    height: 46,
+    paddingLeft: 18,
+    paddingRight: 8,
+    borderRadius: 99,
     backgroundColor: COLORS.primary,
+    ...THEME.shadow.accent,
+  },
+  stepNavIconCircleNext: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: 'rgba(255,255,255,0.22)',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   stepNavBtnSuccess: {
     backgroundColor: COLORS.success,
   },
-  stepNavBtnPrimaryText: {
-    fontSize: 13.5,
+  stepNavBtnNextText: {
+    fontSize: 14.5,
     fontWeight: '800',
     color: COLORS.white,
   },
@@ -2490,26 +2894,23 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'center',
     flexWrap: 'wrap',
-    gap: 6,
+    gap: 5,
   },
   dotPremium: {
-    width: 7,
-    height: 7,
-    borderRadius: 4,
+    width: 6,
+    height: 6,
+    borderRadius: 3,
     backgroundColor: COLORS.borderStrong,
   },
   dotActivePremium: {
     backgroundColor: COLORS.primary,
-    width: 20,
-  },
-  musicToggleBtn: {
-    padding: 8,
-    position: 'relative',
+    width: 18,
+    borderRadius: 3,
   },
   musicActiveDot: {
     position: 'absolute',
-    top: 6,
-    right: 6,
+    top: 7,
+    right: 7,
     width: 8,
     height: 8,
     borderRadius: 4,
@@ -2517,41 +2918,61 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
     borderColor: COLORS.white,
   },
-  musicModalBackdrop: {
-    flex: 1,
-    backgroundColor: COLORS.backdrop,
-    justifyContent: 'flex-end',
-  },
-  musicCard: {
-    backgroundColor: COLORS.surface,
-    borderTopLeftRadius: 28,
-    borderTopRightRadius: 28,
-    padding: 24,
-    minHeight: 300,
+  musicTopPanel: {
+    marginHorizontal: 14,
+    marginBottom: 10,
+    backgroundColor: COLORS.background,
+    borderRadius: 16,
+    paddingHorizontal: 12,
+    paddingTop: 10,
+    paddingBottom: 12,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    position: 'relative',
   },
   musicHeader: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 18,
+    justifyContent: 'space-between',
+    marginBottom: 8,
+    paddingHorizontal: 2,
+  },
+  musicHeaderLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  musicHeaderActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  musicCloseBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: COLORS.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   musicTitle: {
-    fontSize: 18,
+    fontSize: 13.5,
     fontWeight: '800',
     color: COLORS.textHeading,
   },
   musicList: {
-    gap: 12,
+    gap: 6,
   },
   musicItem: {
     flexDirection: 'row',
     alignItems: 'center',
-    padding: 15,
-    borderRadius: 16,
-    backgroundColor: COLORS.background,
+    paddingVertical: 9,
+    paddingHorizontal: 10,
+    borderRadius: 12,
+    backgroundColor: COLORS.surface,
     borderWidth: 1,
     borderColor: COLORS.borderSubtle,
-    gap: 12,
+    gap: 8,
   },
   musicItemActive: {
     borderColor: COLORS.primary,
@@ -2559,53 +2980,112 @@ const styles = StyleSheet.create({
   },
   musicItemText: {
     flex: 1,
-    fontSize: 15.5,
+    fontSize: 13.5,
     fontWeight: '600',
-    color: COLORS.textMuted,
+    color: COLORS.text,
   },
   musicItemTextActive: {
     color: COLORS.primaryDark,
+    fontWeight: '700',
   },
-  stopMusicBtn: {
-    marginTop: 20,
-    paddingVertical: 13,
+  musicPlayingBadge: {
+    flexDirection: 'row',
     alignItems: 'center',
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: 12,
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 99,
+    backgroundColor: COLORS.surface,
   },
-  stopMusicBtnText: {
-    fontSize: 14,
+  musicPlayingText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: COLORS.primary,
+  },
+  stopMusicInlineBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 99,
+    backgroundColor: '#FFF1F0',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+  },
+  stopMusicInlineText: {
+    fontSize: 11.5,
     fontWeight: '700',
     color: COLORS.danger,
+  },
+  musicNowPlayingBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    marginHorizontal: 16,
+    marginBottom: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 99,
+    backgroundColor: COLORS.primarySoft,
+    borderWidth: 1,
+    borderColor: COLORS.primaryBorder,
+  },
+  musicNowPlayingText: {
+    flex: 1,
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: COLORS.primaryDark,
+  },
+  musicNowPlayingStop: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: COLORS.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   musicLoadingOverlay: {
     ...StyleSheet.absoluteFillObject,
     backgroundColor: COLORS.overlaySoft,
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: 28,
+    borderRadius: 16,
   },
-  guideOverlay: {
-    ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(0,0,0,0.6)',
+  guideHintWrap: {
+    position: 'absolute',
+    left: 16,
+    right: 16,
+    bottom: 16,
+    alignItems: 'center',
+    zIndex: 10,
+  },
+  guideHintPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: 'rgba(255, 255, 255, 0.94)',
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 99,
+    paddingVertical: 8,
+    paddingLeft: 8,
+    paddingRight: 14,
+    ...THEME.shadow.card,
+  },
+  guideHintIconCircle: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: COLORS.primarySoft,
     alignItems: 'center',
     justifyContent: 'center',
-    zIndex: 10,
-    borderRadius: 28,
-    marginHorizontal: 20,
-    marginVertical: 10,
   },
-  guideContent: {
-    alignItems: 'center',
-    gap: 12,
-  },
-  guideText: {
-    color: COLORS.white,
-    fontSize: 16.5,
-    fontWeight: '800',
-    textAlign: 'center',
-    paddingHorizontal: 32,
+  guideHintText: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: COLORS.textMuted,
+    flexShrink: 1,
   },
   celebrationScreen: {
     flex: 1,
@@ -2677,17 +3157,15 @@ const styles = StyleSheet.create({
   timerFinishActionBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 6,
     backgroundColor: COLORS.success,
-    paddingHorizontal: 22,
-    paddingVertical: 11,
-    borderRadius: 16,
-    marginTop: 18,
+    paddingHorizontal: 16,
+    paddingVertical: 9,
+    borderRadius: 99,
   },
   timerFinishActionBtnText: {
     color: COLORS.white,
-    fontSize: 16,
-    fontWeight: '900',
-    letterSpacing: 0.8,
+    fontSize: 13.5,
+    fontWeight: '800',
   },
 });

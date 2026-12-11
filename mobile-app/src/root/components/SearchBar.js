@@ -24,6 +24,23 @@ export function SearchBar({
     onChangeText?.('');
   };
 
+  if (!editable && typeof onFocus === 'function') {
+    return (
+      <Pressable onPress={onFocus} style={[styles.container, style]}>
+        <Feather name="search" size={18} color={COLORS.textPlaceholder} />
+        <TextInput
+          value={value}
+          onChangeText={onChangeText}
+          placeholder={placeholder}
+          placeholderTextColor={COLORS.textPlaceholder}
+          editable={false}
+          pointerEvents="none"
+          style={[styles.input, inputStyle]}
+        />
+      </Pressable>
+    );
+  }
+
   return (
     <View style={[styles.container, style]}>
       <Feather name="search" size={18} color={COLORS.textPlaceholder} />

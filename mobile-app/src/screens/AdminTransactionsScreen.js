@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { Alert, FlatList, StyleSheet, Text, View } from 'react-native';
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 import { authRequest } from '../services/client';
@@ -6,12 +6,21 @@ import {
   AppCard,
   COLORS,
   EmptyState,
+  FilterChips,
   LoadingState,
   PageHeader,
   ScreenShell,
   SearchBar,
   StatusBadge,
+  THEME,
 } from '../root';
+
+const TX_STATUS_FILTERS = [
+  { key: 'ALL', label: 'Tất cả' },
+  { key: 'SUCCESS', label: 'Thành công' },
+  { key: 'PENDING', label: 'Chờ duyệt' },
+  { key: 'FAILED', label: 'Thất bại' },
+];
 
 const TransactionItem = ({ item }) => (
   <AppCard style={styles.transactionCard}>
@@ -55,6 +64,7 @@ const TransactionItem = ({ item }) => (
 
 export default function AdminTransactionsScreen({
   user,
+  isActive = true,
   onLogout,
   onNavigateOverview,
   onNavigateIngredients,
@@ -63,17 +73,29 @@ export default function AdminTransactionsScreen({
 }) {
   const [transactions, setTransactions] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [searchText, setSearchText] = useState('');
+  const [statusFilter, setStatusFilter] = useState('ALL');
+  const hasLoadedRef = useRef(false);
+  const wasActiveRef = useRef(isActive);
 
-  const fetchTransactions = useCallback(async () => {
+  const fetchTransactions = useCallback(async (silent = false, isPull = false) => {
     try {
-      setLoading(true);
+      if (isPull) {
+        setRefreshing(true);
+      } else if (!silent && !hasLoadedRef.current) {
+        setLoading(true);
+      }
       const response = await authRequest('/api/admin/payments');
       setTransactions(Array.isArray(response.payments) ? response.payments : []);
+      hasLoadedRef.current = true;
     } catch (error) {
-      Alert.alert('Lỗi', 'Không thể tải danh sách giao dịch.');
+      if (!silent) {
+        Alert.alert('Lỗi', 'Không thể tải danh sách giao dịch.');
+      }
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   }, []);
 
@@ -81,17 +103,32 @@ export default function AdminTransactionsScreen({
     fetchTransactions();
   }, [fetchTransactions]);
 
+  useEffect(() => {
+    const wasActive = wasActiveRef.current;
+    wasActiveRef.current = isActive;
+    if (isActive && !wasActive && hasLoadedRef.current) {
+      fetchTransactions(true);
+    }
+  }, [fetchTransactions, isActive]);
+
   const filteredTransactions = useMemo(() => {
-    if (!searchText.trim()) return transactions;
-    const query = searchText.toLowerCase();
-    return transactions.filter(
-      (t) =>
+    const query = searchText.trim().toLowerCase();
+    return transactions.filter((t) => {
+      const normalizedStatus = String(t.status || '').toUpperCase();
+      const matchesStatus =
+        statusFilter === 'ALL' ||
+        (statusFilter === 'FAILED'
+          ? normalizedStatus === 'FAILED' || normalizedStatus === 'CANCELLED'
+          : normalizedStatus === statusFilter);
+      const matchesQuery =
+        !query ||
         t.user_name?.toLowerCase().includes(query) ||
         t.user_email?.toLowerCase().includes(query) ||
         String(t.transaction_code || '').toLowerCase().includes(query) ||
-        String(t.payment_id).includes(query)
-    );
-  }, [transactions, searchText]);
+        String(t.payment_id).includes(query);
+      return matchesStatus && matchesQuery;
+    });
+  }, [statusFilter, transactions, searchText]);
 
   return (
     <ScreenShell
@@ -111,10 +148,11 @@ export default function AdminTransactionsScreen({
       <View style={styles.container}>
         <PageHeader
           title="Quản lý giao dịch"
+          subtitle={`${transactions.length} giao dịch nâng cấp`}
           rightIcon="refresh-cw"
           rightIconColor={COLORS.admin}
-          rightButtonBg={COLORS.blueSoft}
-          onRightPress={fetchTransactions}
+          rightButtonBg={COLORS.adminSoft}
+          onRightPress={() => fetchTransactions(false, false)}
         />
 
         <SearchBar
@@ -124,7 +162,15 @@ export default function AdminTransactionsScreen({
           style={styles.searchBar}
         />
 
-        {loading ? (
+        <FilterChips
+          options={TX_STATUS_FILTERS}
+          selectedKey={statusFilter}
+          onSelect={setStatusFilter}
+          variant="admin"
+          style={styles.filterRow}
+        />
+
+        {loading && transactions.length === 0 ? (
           <LoadingState color={COLORS.admin} />
         ) : (
           <FlatList
@@ -132,6 +178,8 @@ export default function AdminTransactionsScreen({
             keyExtractor={(item) => item.payment_id.toString()}
             renderItem={({ item }) => <TransactionItem item={item} />}
             contentContainerStyle={styles.listContent}
+            refreshing={refreshing}
+            onRefresh={() => fetchTransactions(false, true)}
             ListEmptyComponent={
               <EmptyState
                 icon="swap-horizontal"
@@ -149,11 +197,13 @@ export default function AdminTransactionsScreen({
 
 const styles = StyleSheet.create({
   container: { flex: 1, padding: 16 },
-  searchBar: { marginBottom: 16, borderRadius: 16, height: 50 },
+  searchBar: { marginBottom: 12 },
+  filterRow: { marginBottom: 14 },
   listContent: { paddingBottom: 20, flexGrow: 1 },
   transactionCard: {
-    borderRadius: 20,
-    marginBottom: 16,
+    borderRadius: THEME.radius.md,
+    borderColor: COLORS.borderSubtle,
+    marginBottom: 12,
   },
   cardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' },
   userInfo: { flex: 1, marginRight: 10 },

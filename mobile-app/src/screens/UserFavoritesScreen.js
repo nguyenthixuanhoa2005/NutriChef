@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -19,6 +19,7 @@ import {
   EmptyState,
   IngredientPrepList,
   LoadingState,
+  PageHeader,
   ScreenShell,
   THEME,
 } from '../root';
@@ -68,6 +69,7 @@ export default function UserFavoritesScreen({
   isGuest = false,
   user,
   usageCount,
+  isActive = true,
   onLoginPress,
   onSignupPress,
   onRequestLogout,
@@ -92,6 +94,8 @@ export default function UserFavoritesScreen({
   const [localIngredientStatus, setLocalIngredientStatus] = useState({});
   const [fetchingRecipeId, setFetchingRecipeId] = useState(null);
   const [shoppingList, setShoppingList] = useState([]);
+  const hasLoadedRef = useRef(false);
+  const wasActiveRef = useRef(isActive);
 
   const fetchRecipeDetailIfMissing = async (recipe, type = 'direct') => {
     const existingIngredients = parseIngredientList(recipe.ingredients_json);
@@ -137,19 +141,24 @@ export default function UserFavoritesScreen({
     setExpandedRecipeId(contextId);
   };
 
-  const loadFavorites = useCallback(async () => {
+  const loadFavorites = useCallback(async (silent = false) => {
     if (isGuest) {
       setFavoriteRecipes([]);
       setFavoriteMealSets([]);
+      hasLoadedRef.current = true;
       return;
     }
 
     try {
-      setLoading(true);
-      setExpandedMealSetId(null);
-      setExpandedRecipeId(null);
-      setMealSetRecipesMap({});
-      setMealSetLoadingMap({});
+      if (!silent && !hasLoadedRef.current) {
+        setLoading(true);
+      }
+      if (!silent) {
+        setExpandedMealSetId(null);
+        setExpandedRecipeId(null);
+        setMealSetRecipesMap({});
+        setMealSetLoadingMap({});
+      }
       const [recipeData, mealSetData] = await Promise.all([
         authRequest('/api/recipes/favorites'),
         authRequest('/api/meal-sets/favorites'),
@@ -157,8 +166,11 @@ export default function UserFavoritesScreen({
 
       setFavoriteRecipes(Array.isArray(recipeData?.recipes) ? recipeData.recipes : []);
       setFavoriteMealSets(Array.isArray(mealSetData?.mealSets) ? mealSetData.mealSets : []);
+      hasLoadedRef.current = true;
     } catch (error) {
-      Alert.alert('Lỗi tải dữ liệu', error.message || 'Không thể tải danh sách yêu thích.');
+      if (!silent) {
+        Alert.alert('Lỗi tải dữ liệu', error.message || 'Không thể tải danh sách yêu thích.');
+      }
     } finally {
       setLoading(false);
     }
@@ -195,6 +207,16 @@ export default function UserFavoritesScreen({
     loadShoppingListForSync();
     loadPrepStatus();
   }, [loadFavorites, loadShoppingListForSync, loadPrepStatus]);
+
+  useEffect(() => {
+    const wasActive = wasActiveRef.current;
+    wasActiveRef.current = isActive;
+    if (isActive && !wasActive && hasLoadedRef.current) {
+      loadFavorites(true);
+      loadShoppingListForSync();
+      loadPrepStatus();
+    }
+  }, [isActive, loadFavorites, loadPrepStatus, loadShoppingListForSync]);
 
   const recipeCountText = useMemo(() => `${favoriteRecipes.length} công thức`, [favoriteRecipes.length]);
   const mealSetCountText = useMemo(() => `${favoriteMealSets.length} mâm cơm`, [favoriteMealSets.length]);
@@ -299,10 +321,13 @@ export default function UserFavoritesScreen({
       }}
     >
       <ScrollView contentContainerStyle={styles.container}>
-        <AppCard style={styles.card}>
-          <Text style={styles.title}>Mục yêu thích của bạn</Text>
-          <Text style={styles.subtitle}>Xem nhanh công thức và mâm cơm bạn đã lưu.</Text>
+        <PageHeader
+          title="Mục yêu thích"
+          subtitle="Xem nhanh công thức và mâm cơm bạn đã lưu."
+          style={styles.pageHeader}
+        />
 
+        <AppCard style={styles.card}>
           <View style={styles.tabRow}>
             <Pressable
               style={[styles.tabButton, activeTab === 'recipes' && styles.tabButtonActive]}
@@ -492,22 +517,16 @@ export default function UserFavoritesScreen({
 
 const styles = StyleSheet.create({
   container: {
-    paddingHorizontal: 14,
-    paddingTop: 12,
+    paddingHorizontal: 16,
+    paddingTop: 16,
     gap: 12,
     paddingBottom: 28,
   },
+  pageHeader: {
+    marginBottom: 4,
+  },
   card: {
     gap: 10,
-  },
-  title: {
-    fontSize: 22,
-    fontWeight: '700',
-    color: COLORS.text,
-  },
-  subtitle: {
-    fontSize: 13,
-    color: COLORS.textMuted,
   },
   tabRow: {
     flexDirection: 'row',

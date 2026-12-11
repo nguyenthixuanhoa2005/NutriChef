@@ -14,6 +14,7 @@ export const COLORS = {
   adminDark: '#4f46e5',
   adminSoft: '#eef2ff',
   adminTint: '#f5f7ff',
+  adminBorder: '#c7d2fe',
   info: '#0ea5e9',
   infoDark: '#0369a1',
   infoSoft: '#f0f9ff',

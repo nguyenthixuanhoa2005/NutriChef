@@ -7,7 +7,7 @@ import { getFriendlyErrorMessage } from '../utils/errorMessages';
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PASSWORD_POLICY_REGEX = /^(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{6,}$/;
 
-export default function RegisterScreen({ onClose, onRegisterSuccess }) {
+export default function RegisterScreen({ onClose, onRegisterSuccess, onNavigateLogin }) {
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -153,7 +153,7 @@ export default function RegisterScreen({ onClose, onRegisterSuccess }) {
 
       <View style={styles.loginRow}>
         <Text style={styles.loginHint}>Đã có tài khoản?</Text>
-        <Pressable onPress={onClose} hitSlop={8}>
+        <Pressable onPress={onNavigateLogin || onClose} hitSlop={8}>
           <Text style={styles.loginLink}> Đăng nhập</Text>
         </Pressable>
       </View>

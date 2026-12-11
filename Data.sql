@@ -253,7 +253,7 @@ VALUES
 -- Món 1: ức gà luộc 
 (1, 'Ức gà', 'Món ức gà tươi ngon nhiều dinh dưỡng', 
 '[{"id": 1, "name": "Thịt gà ức", "qty": 500, "unit": "g"}, {"id": 23, "name": "Nước mắm", "qty": 30, "unit": "ml"}]'::JSONB,
-'[{"step": 1, "content": "Làm sạch ức gà với nước"}, {"step": 2, "content": "Cho lên nồi đun 20"}, {"step": 3, "content": "Cho mắm vào" }, {"step": 4, "content": "Đợi 20 phút rồi cho ra đĩa"}]'::JSONB, 'MAIN_DISH', 40, 'EASY', 250),
+'[{"step": 1, "content": "Làm sạch ức gà với nước", "video_url": "https://youtu.be/rT9mg2yTtxQ"}, {"step": 2, "content": "Cho lên nồi đun 20", "video_url": "https://youtu.be/bziQa6aDj7M"}, {"step": 3, "content": "Cho mắm vào", "video_url": "https://youtu.be/CD1UjgxD6S4"}, {"step": 4, "content": "Đợi 20 phút rồi cho ra đĩa", "video_url": "https://youtu.be/D3hER6C8WY8"}]'::JSONB, 'MAIN_DISH', 40, 'EASY', 250),
 
 -- Món 2: Thịt bò xào hành tây
 (1, 'Thịt bò xào hành tây', 'Thịt bò xào hành tây siêu ngon', 

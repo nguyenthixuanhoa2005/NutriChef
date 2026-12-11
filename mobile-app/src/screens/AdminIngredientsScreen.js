@@ -1,10 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
   Image,
   Modal,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -23,6 +24,7 @@ import {
   EmptyState,
   FilterChips,
   LoadingState,
+  PageHeader,
   ScreenShell,
   SearchBar,
   THEME,
@@ -66,6 +68,7 @@ const categoryLabel = (categoryKey) =>
 export default function AdminIngredientsScreen({
   onLogout,
   user,
+  isActive = true,
   onNavigateOverview,
   onNavigateRecipeReview,
   onNavigateUsers,
@@ -79,8 +82,11 @@ export default function AdminIngredientsScreen({
   const [form, setForm] = useState(emptyForm);
   const [ingredients, setIngredients] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const hasLoadedRef = useRef(false);
+  const wasActiveRef = useRef(isActive);
 
   const filteredIngredients = useMemo(() => {
     const query = searchText.trim().toLowerCase();
@@ -156,21 +162,37 @@ export default function AdminIngredientsScreen({
     }
   };
 
-  const fetchIngredients = useCallback(async () => {
+  const fetchIngredients = useCallback(async (silent = false, isPull = false) => {
     try {
-      setLoading(true);
+      if (isPull) {
+        setRefreshing(true);
+      } else if (!silent && !hasLoadedRef.current) {
+        setLoading(true);
+      }
       const data = await authRequest('/api/admin/ingredients');
       setIngredients((data.ingredients || []).map(mapIngredient));
+      hasLoadedRef.current = true;
     } catch (error) {
-      Alert.alert('Không thể tải dữ liệu', getFriendlyErrorMessage(error, 'Không thể tải danh sách nguyên liệu.'));
+      if (!silent) {
+        Alert.alert('Không thể tải dữ liệu', getFriendlyErrorMessage(error, 'Không thể tải danh sách nguyên liệu.'));
+      }
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   }, []);
 
   useEffect(() => {
     fetchIngredients();
   }, [fetchIngredients]);
+
+  useEffect(() => {
+    const wasActive = wasActiveRef.current;
+    wasActiveRef.current = isActive;
+    if (isActive && !wasActive && hasLoadedRef.current) {
+      fetchIngredients(true);
+    }
+  }, [fetchIngredients, isActive]);
 
   const selectCategory = (categoryKey) => {
     setForm((current) => ({ ...current, category: categoryKey }));
@@ -246,7 +268,6 @@ export default function AdminIngredientsScreen({
       activeKey="ingredients"
       isGuest={false}
       user={user}
-      backgroundColor={COLORS.surfaceSubtle}
       onLogout={onLogout}
       navHandlers={{
         overview: onNavigateOverview,
@@ -257,6 +278,15 @@ export default function AdminIngredientsScreen({
       }}
     >
       <View style={styles.content}>
+        <PageHeader
+          title="Quản lý nguyên liệu"
+          subtitle={`${ingredients.length} nguyên liệu • ${filteredIngredients.length} hiển thị`}
+          rightIcon="plus"
+          rightIconColor={COLORS.white}
+          rightButtonBg={COLORS.admin}
+          onRightPress={openCreateModal}
+        />
+
         <SearchBar
           value={searchText}
           onChangeText={setSearchText}
@@ -269,34 +299,35 @@ export default function AdminIngredientsScreen({
             <Text style={styles.statLabel}>Tổng số</Text>
             <Text style={styles.statValue}>{ingredients.length}</Text>
           </AppCard>
-          <AppCard variant="soft" style={styles.statCard}>
+          <AppCard style={[styles.statCard, styles.statCardAdmin]}>
             <Text style={styles.statLabelAccent}>Đang hiển thị</Text>
             <Text style={styles.statValueAccent}>{filteredIngredients.length}</Text>
           </AppCard>
         </View>
 
-        <AppButton
-          title="Thêm nguyên liệu"
-          onPress={openCreateModal}
-          leftIcon={<Feather name="plus" size={16} color={COLORS.white} />}
-          fullWidth
-          style={styles.addButton}
-        />
-
         <FilterChips
           options={FILTER_CHIPS}
           selectedKey={activeFilter}
           onSelect={setActiveFilter}
+          variant="admin"
           style={styles.chipScroller}
         />
 
-        {loading ? (
-          <LoadingState color={COLORS.primary} />
+        {loading && ingredients.length === 0 ? (
+          <LoadingState color={COLORS.admin} />
         ) : (
           <ScrollView
             style={styles.listWrap}
             contentContainerStyle={styles.listContent}
             showsVerticalScrollIndicator={false}
+            refreshControl={
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={() => fetchIngredients(false, true)}
+                tintColor={COLORS.admin}
+                colors={[COLORS.admin]}
+              />
+            }
           >
             {filteredIngredients.length === 0 ? (
               <EmptyState icon="inbox" iconSize={26} title="Không có nguyên liệu phù hợp." />
@@ -333,7 +364,7 @@ export default function AdminIngredientsScreen({
                           <Text style={styles.deleteActionText}>Xóa</Text>
                         </Pressable>
                         <Pressable style={styles.ghostAction} onPress={() => openEditModal(item)}>
-                          <Feather name="edit-2" size={14} color={COLORS.primary} />
+                          <Feather name="edit-2" size={14} color={COLORS.adminDark} />
                           <Text style={styles.ghostActionText}>Sửa</Text>
                         </Pressable>
                       </View>
@@ -361,6 +392,7 @@ export default function AdminIngredientsScreen({
             />
             <AppButton
               title={submitting ? 'Đang lưu...' : 'Lưu thay đổi'}
+              variant="admin"
               onPress={submitForm}
               disabled={submitting}
               style={styles.modalBtn}
@@ -377,10 +409,38 @@ export default function AdminIngredientsScreen({
         />
 
         <Text style={styles.fieldLabel}>Danh mục *</Text>
-        <Pressable style={styles.selectInput} onPress={() => setCategoryPickerOpen(true)} hitSlop={10}>
+        <Pressable
+          style={styles.selectInput}
+          onPress={() => setCategoryPickerOpen((prev) => !prev)}
+          hitSlop={10}
+        >
           <Text style={styles.selectText}>{categoryLabel(form.category)}</Text>
-          <Feather name="chevron-down" size={18} color={COLORS.textPlaceholder} />
+          <Feather
+            name={categoryPickerOpen ? 'chevron-up' : 'chevron-down'}
+            size={18}
+            color={COLORS.textPlaceholder}
+          />
         </Pressable>
+
+        {categoryPickerOpen ? (
+          <View style={styles.inlinePickerCard}>
+            {CATEGORIES.map((item) => {
+              const active = item.key === form.category;
+              return (
+                <Pressable
+                  key={item.key}
+                  style={[styles.pickerOption, active && styles.pickerOptionActive]}
+                  onPress={() => selectCategory(item.key)}
+                >
+                  <Text style={[styles.pickerOptionText, active && styles.pickerOptionTextActive]}>
+                    {item.label}
+                  </Text>
+                  {active ? <Feather name="check" size={16} color={COLORS.admin} /> : null}
+                </Pressable>
+              );
+            })}
+          </View>
+        ) : null}
 
         <Text style={styles.fieldLabel}>Hình ảnh nguyên liệu</Text>
         <View style={styles.uploadRow}>
@@ -429,37 +489,6 @@ export default function AdminIngredientsScreen({
         </View>
         <View style={{ height: 12 }} />
       </AppModal>
-
-      <Modal transparent visible={categoryPickerOpen} animationType="fade" onRequestClose={() => setCategoryPickerOpen(false)}>
-        <View style={styles.pickerBackdrop}>
-          <View style={styles.pickerCard}>
-            <Text style={styles.pickerTitle}>Chọn danh mục</Text>
-
-            {CATEGORIES.map((item) => {
-              const active = item.key === form.category;
-              return (
-                <Pressable
-                  key={item.key}
-                  style={[styles.pickerOption, active && styles.pickerOptionActive]}
-                  onPress={() => selectCategory(item.key)}
-                >
-                  <Text style={[styles.pickerOptionText, active && styles.pickerOptionTextActive]}>
-                    {item.label}
-                  </Text>
-                  {active ? <Feather name="check" size={16} color={COLORS.primary} /> : null}
-                </Pressable>
-              );
-            })}
-
-            <AppButton
-              title="Hủy"
-              variant="outline"
-              onPress={() => setCategoryPickerOpen(false)}
-              style={styles.pickerCancelButton}
-            />
-          </View>
-        </View>
-      </Modal>
     </ScreenShell>
   );
 }
@@ -467,22 +496,26 @@ export default function AdminIngredientsScreen({
 const styles = StyleSheet.create({
   content: {
     flex: 1,
-    paddingHorizontal: 14,
-    paddingTop: 12,
+    paddingHorizontal: 16,
+    paddingTop: 16,
   },
   searchBar: {
-    height: 44,
-    borderRadius: THEME.radius.sm,
+    marginBottom: 0,
   },
   statRow: {
-    marginTop: 10,
+    marginTop: 12,
     flexDirection: 'row',
-    gap: 8,
+    gap: 10,
   },
   statCard: {
     flex: 1,
-    borderRadius: THEME.radius.sm,
-    padding: 10,
+    borderRadius: THEME.radius.md,
+    borderColor: COLORS.borderSubtle,
+    padding: 12,
+  },
+  statCardAdmin: {
+    backgroundColor: COLORS.adminSoft,
+    borderColor: COLORS.adminBorder,
   },
   statLabel: {
     fontSize: 12,
@@ -496,24 +529,17 @@ const styles = StyleSheet.create({
   },
   statLabelAccent: {
     fontSize: 12,
-    color: COLORS.primaryDeep,
+    color: COLORS.adminDark,
+    fontWeight: '600',
   },
   statValueAccent: {
     marginTop: 2,
     fontSize: 22,
     fontWeight: '800',
-    color: COLORS.primary,
-  },
-  addButton: {
-    marginTop: 10,
-    minHeight: 42,
-    borderRadius: THEME.radius.sm,
+    color: COLORS.admin,
   },
   chipScroller: {
-    marginTop: 10,
-    flexGrow: 0,
-    flexShrink: 0,
-    maxHeight: 44,
+    marginTop: 12,
   },
   listWrap: {
     marginTop: 6,
@@ -521,12 +547,13 @@ const styles = StyleSheet.create({
   },
   listContent: {
     paddingTop: 10,
-    paddingBottom: 28,
+    paddingBottom: 24,
   },
   itemCard: {
-    borderRadius: 12,
+    borderRadius: THEME.radius.md,
+    borderColor: COLORS.borderSubtle,
     padding: 12,
-    marginBottom: 10,
+    marginBottom: 12,
   },
   itemCardInner: {
     flexDirection: 'row',
@@ -588,16 +615,16 @@ const styles = StyleSheet.create({
     minHeight: 30,
     borderRadius: THEME.radius.xs,
     borderWidth: 1,
-    borderColor: COLORS.primaryBorder,
+    borderColor: COLORS.adminBorder,
     paddingHorizontal: 10,
     alignItems: 'center',
     justifyContent: 'center',
     flexDirection: 'row',
     gap: 6,
-    backgroundColor: COLORS.primarySoft,
+    backgroundColor: COLORS.adminSoft,
   },
   ghostActionText: {
-    color: COLORS.primary,
+    color: COLORS.adminDark,
     fontSize: 13,
     fontWeight: '700',
   },
@@ -698,8 +725,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   checkboxActive: {
-    borderColor: COLORS.primary,
-    backgroundColor: COLORS.primary,
+    borderColor: COLORS.admin,
+    backgroundColor: COLORS.admin,
   },
   checkboxLabel: {
     color: COLORS.textBody,
@@ -712,6 +739,16 @@ const styles = StyleSheet.create({
   },
   modalBtn: {
     flex: 1,
+  },
+  inlinePickerCard: {
+    marginTop: 6,
+    marginBottom: 8,
+    backgroundColor: COLORS.background,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    padding: 6,
+    gap: 4,
   },
   pickerBackdrop: {
     flex: 1,
@@ -744,9 +781,9 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   pickerOptionActive: {
-    backgroundColor: COLORS.primarySoft,
+    backgroundColor: COLORS.adminSoft,
     borderWidth: 1,
-    borderColor: COLORS.primaryBorder,
+    borderColor: COLORS.adminBorder,
   },
   pickerOptionText: {
     color: COLORS.textBody,
@@ -754,7 +791,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   pickerOptionTextActive: {
-    color: COLORS.primaryDeep,
+    color: COLORS.adminDark,
   },
   pickerCancelButton: {
     marginTop: 8,

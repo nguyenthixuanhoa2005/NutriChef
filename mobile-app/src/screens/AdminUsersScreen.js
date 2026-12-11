@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Alert, FlatList, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { authRequest } from '../services/client';
@@ -73,6 +73,7 @@ const UserCard = ({ user, onPress, onEdit, onDelete }) => (
 
 export default function AdminUsersScreen({
   user,
+  isActive = true,
   onLogout,
   onNavigateOverview,
   onNavigateIngredients,
@@ -82,6 +83,7 @@ export default function AdminUsersScreen({
   const [users, setUsers] = useState([]);
   const [filteredUsers, setFilteredUsers] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [filterRole, setFilterRole] = useState('all');
@@ -95,24 +97,42 @@ export default function AdminUsersScreen({
 
   const [formData, setFormData] = useState({ full_name: '', email: '', password: '', role: 'user' });
   const [errors, setErrors] = useState({});
+  const hasLoadedRef = useRef(false);
+  const wasActiveRef = useRef(isActive);
 
-  const fetchUsers = useCallback(async () => {
+  const fetchUsers = useCallback(async (silent = false, isPull = false) => {
     try {
-      setLoading(true);
+      if (isPull) {
+        setRefreshing(true);
+      } else if (!silent && !hasLoadedRef.current) {
+        setLoading(true);
+      }
       const response = await authRequest('/api/admin/users');
       const list = Array.isArray(response) ? response : [];
       setUsers(list);
       setFilteredUsers(list);
+      hasLoadedRef.current = true;
     } catch (error) {
-      Alert.alert('Lỗi', 'Không thể tải danh sách người dùng.');
+      if (!silent) {
+        Alert.alert('Lỗi', 'Không thể tải danh sách người dùng.');
+      }
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   }, []);
 
   useEffect(() => {
     fetchUsers();
   }, [fetchUsers]);
+
+  useEffect(() => {
+    const wasActive = wasActiveRef.current;
+    wasActiveRef.current = isActive;
+    if (isActive && !wasActive && hasLoadedRef.current) {
+      fetchUsers(true);
+    }
+  }, [fetchUsers, isActive]);
 
   useEffect(() => {
     let result = users;
@@ -241,6 +261,7 @@ export default function AdminUsersScreen({
       <View style={styles.container}>
         <PageHeader
           title="Quản lý người dùng"
+          subtitle={`${users.length} tài khoản trong hệ thống`}
           rightIcon="user-plus"
           rightIconColor={COLORS.white}
           rightButtonBg={COLORS.admin}
@@ -262,7 +283,7 @@ export default function AdminUsersScreen({
           style={styles.filterRow}
         />
 
-        {loading ? (
+        {loading && users.length === 0 ? (
           <LoadingState color={COLORS.admin} />
         ) : (
           <FlatList
@@ -276,7 +297,10 @@ export default function AdminUsersScreen({
                 onDelete={handleDeleteUser}
               />
             )}
+            style={styles.list}
             contentContainerStyle={styles.listContent}
+            refreshing={refreshing}
+            onRefresh={() => fetchUsers(false, true)}
             ListEmptyComponent={<EmptyState icon="users" title="Không tìm thấy người dùng nào" />}
           />
         )}
@@ -398,8 +422,9 @@ export default function AdminUsersScreen({
 
 const styles = StyleSheet.create({
   container: { flex: 1, padding: 16 },
-  searchBar: { marginBottom: 14 },
-  filterRow: { marginBottom: 16, flexGrow: 0 },
+  searchBar: { marginBottom: 12 },
+  filterRow: { marginBottom: 14 },
+  list: { flex: 1 },
   listContent: { paddingBottom: 20, flexGrow: 1 },
   userCard: {
     flexDirection: 'row',

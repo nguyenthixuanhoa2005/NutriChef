@@ -183,10 +183,114 @@ const InputMethodCard = ({ item, active, onPress }) => {
   );
 };
 
+const VOICE_RECORDER_OPTIONS = {
+  ...RecordingPresets.HIGH_QUALITY,
+  numberOfChannels: 1,
+};
+
+const VoiceInputPanel = ({ detectFeedback, onVoiceCaptured }) => {
+  const audioRecorder = useAudioRecorder(VOICE_RECORDER_OPTIONS);
+  const [recording, setRecording] = useState(null);
+  const [isRecording, setIsRecording] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      if (recording) {
+        try {
+          recording.stop?.();
+        } catch {
+          // Ignore stop errors during unmount.
+        }
+      }
+    };
+  }, [recording]);
+
+  const startRecording = async () => {
+    try {
+      const permission = await requestRecordingPermissionsAsync();
+      if (!permission.granted && permission.status !== 'granted') {
+        Alert.alert('Thiếu quyền', 'Vui lòng cấp quyền ghi âm.');
+        return;
+      }
+
+      await setAudioModeAsync({
+        allowsRecording: true,
+        playsInSilentMode: true,
+      });
+
+      await audioRecorder.prepareToRecordAsync();
+      audioRecorder.record();
+      setRecording(audioRecorder);
+      setIsRecording(true);
+    } catch (error) {
+      console.log('Start recording error:', error);
+      Alert.alert('Lỗi', 'Không thể bắt đầu ghi âm.');
+    }
+  };
+
+  const stopRecording = async () => {
+    if (!recording) {
+      return;
+    }
+
+    setIsRecording(false);
+    try {
+      await recording.stop();
+      const uri = recording.uri || recording.getStatus?.()?.url;
+      setRecording(null);
+      const normalizedUri = uri || null;
+
+      const rawExt = normalizedUri ? String(normalizedUri).split('?')[0].split('.').pop().toLowerCase() : '';
+      const extension = rawExt && /^[a-z0-9]{2,5}$/.test(rawExt) ? rawExt : 'm4a';
+      const mimeMap = {
+        wav: 'audio/wav',
+        m4a: 'audio/mp4',
+        mp4: 'audio/mp4',
+        aac: 'audio/aac',
+        caf: 'audio/x-caf',
+        mp3: 'audio/mpeg',
+        webm: 'audio/webm',
+      };
+      const type = mimeMap[extension] || 'audio/mp4';
+
+      const nextVoiceSource = normalizedUri
+        ? {
+            uri: normalizedUri,
+            name: `recording.${extension}`,
+            type,
+          }
+        : null;
+
+      onVoiceCaptured?.(normalizedUri, nextVoiceSource);
+    } catch (error) {
+      console.log('Stop recording error:', error);
+      Alert.alert('Lỗi', 'Không thể dừng ghi âm.');
+    }
+  };
+
+  return (
+    <View style={styles.actionPanel}>
+      <Text style={styles.panelDescription}>Nhấn để ghi âm tên nguyên liệu, sau đó AI sẽ tự nhận diện.</Text>
+      <Pressable
+        onPress={isRecording ? stopRecording : startRecording}
+        style={[styles.primaryButton, isRecording && styles.recordingButton]}
+      >
+        <Feather name={isRecording ? 'square' : 'mic'} size={18} color={COLORS.white} />
+        <Text style={styles.primaryButtonText}>
+          {isRecording ? 'Dừng và gửi' : 'Bắt đầu ghi âm'}
+        </Text>
+      </Pressable>
+      {!isRecording ? <Text style={styles.voiceHintText}>Lần đầu bấm "Bắt đầu ghi âm" hệ thống sẽ yêu cầu quyền microphone.</Text> : null}
+      {detectFeedback ? <Text style={styles.detectFeedbackText}>{detectFeedback}</Text> : null}
+    </View>
+  );
+};
+
 export default function IngredientSuggestionScreen({
   isGuest = false,
   user,
   usageCount = 0,
+  isActive = true,
   onSuggestSuccess,
   onLoginPress,
   onSignupPress,
@@ -201,12 +305,6 @@ export default function IngredientSuggestionScreen({
   onAchievementPress,
   onRequestLogout,
 }) {
-  const audioRecorder = useAudioRecorder({
-    ...RecordingPresets.HIGH_QUALITY,
-    numberOfChannels: 1,
-  });
-  const [recording, setRecording] = useState();
-  const [isRecording, setIsRecording] = useState(false);
   const [voiceUri, setVoiceUri] = useState(null);
   const [voiceSource, setVoiceSource] = useState(null);
   const [imageUri, setImageUri] = useState(null);
@@ -327,7 +425,7 @@ export default function IngredientSuggestionScreen({
 
         setIngredientCatalog(Array.isArray(data?.ingredients) ? data.ingredients : []);
       } catch (error) {
-        if (!cancelled) {
+        if (!cancelled && isActive) {
           Alert.alert('Lỗi tải dữ liệu', error.message || 'Không tải được danh sách nguyên liệu.');
         }
       } finally {
@@ -521,75 +619,13 @@ export default function IngredientSuggestionScreen({
     }
   };
 
-  async function startRecording() {
-    try {
-      const permission = await requestRecordingPermissionsAsync();
-      if (!permission.granted && permission.status !== 'granted') {
-        Alert.alert('Thiếu quyền', 'Vui lòng cấp quyền ghi âm.');
-        return;
-      }
-
-      await setAudioModeAsync({
-        allowsRecording: true,
-        playsInSilentMode: true,
-      });
-
-      await audioRecorder.prepareToRecordAsync();
-      audioRecorder.record();
-      setRecording(audioRecorder);
-      setVoiceUri(null);
-      setVoiceSource(null);
-      setIsRecording(true);
-    } catch (error) {
-      console.log('Start recording error:', error);
-      Alert.alert('Lỗi', 'Không thể bắt đầu ghi âm.');
+  const handleVoiceCaptured = (normalizedUri, nextVoiceSource) => {
+    setVoiceUri(normalizedUri);
+    setVoiceSource(nextVoiceSource);
+    if (nextVoiceSource) {
+      uploadFileToServer(nextVoiceSource, 'voice');
     }
-  }
-
-  async function stopRecording() {
-    if (!recording) {
-      return;
-    }
-
-    setIsRecording(false);
-    try {
-      await recording.stop();
-      const uri = recording.uri || recording.getStatus?.()?.url;
-      setRecording(undefined);
-      const normalizedUri = uri || null;
-      setVoiceUri(normalizedUri);
-      
-      const rawExt = normalizedUri ? String(normalizedUri).split('?')[0].split('.').pop().toLowerCase() : '';
-      const extension = rawExt && /^[a-z0-9]{2,5}$/.test(rawExt) ? rawExt : 'm4a';
-      const mimeMap = {
-        wav: 'audio/wav',
-        m4a: 'audio/mp4',
-        mp4: 'audio/mp4',
-        aac: 'audio/aac',
-        caf: 'audio/x-caf',
-        mp3: 'audio/mpeg',
-        webm: 'audio/webm',
-      };
-      const type = mimeMap[extension] || 'audio/mp4';
-
-      const nextVoiceSource = normalizedUri
-        ? {
-            uri: normalizedUri,
-            name: `recording.${extension}`,
-            type: type,
-          }
-        : null;
-
-      setVoiceSource(nextVoiceSource);
-
-      if (nextVoiceSource) {
-        uploadFileToServer(nextVoiceSource, 'voice');
-      }
-    } catch (error) {
-      console.log('Stop recording error:', error);
-      Alert.alert('Lỗi', 'Không thể dừng ghi âm.');
-    }
-  }
+  };
 
   const handleImagePicked = async (result) => {
     if (!result.canceled) {
@@ -933,20 +969,10 @@ export default function IngredientSuggestionScreen({
       ) : null}
 
       {inputMethod === 'voice' ? (
-        <View style={styles.actionPanel}>
-          <Text style={styles.panelDescription}>Nhấn để ghi âm tên nguyên liệu, sau đó AI sẽ tự nhận diện.</Text>
-          <Pressable
-            onPress={isRecording ? stopRecording : startRecording}
-            style={[styles.primaryButton, isRecording && styles.recordingButton]}
-          >
-            <Feather name={isRecording ? 'square' : 'mic'} size={18} color={COLORS.white} />
-            <Text style={styles.primaryButtonText}>
-              {isRecording ? 'Dừng và gửi' : 'Bắt đầu ghi âm'}
-            </Text>
-          </Pressable>
-          {!isRecording ? <Text style={styles.voiceHintText}>Lần đầu bấm "Bắt đầu ghi âm" hệ thống sẽ yêu cầu quyền microphone.</Text> : null}
-          {detectFeedback ? <Text style={styles.detectFeedbackText}>{detectFeedback}</Text> : null}
-        </View>
+        <VoiceInputPanel
+          detectFeedback={detectFeedback}
+          onVoiceCaptured={handleVoiceCaptured}
+        />
       ) : null}
 
       {inputMethod === 'image' ? (

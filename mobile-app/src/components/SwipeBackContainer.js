@@ -1,12 +1,11 @@
 import React, { useEffect, useMemo, useRef } from 'react';
-import { Animated, Dimensions, PanResponder, StyleSheet, Text, View } from 'react-native';
+import { Animated, PanResponder, Platform, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { COLORS, THEME } from '../constants/theme';
 
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
-const EDGE_HIT_WIDTH = 44;
-const SWIPE_ACTIVATE_DX = 12;
-const COMPLETE_DISTANCE = SCREEN_WIDTH * 0.28;
+const USE_NATIVE_DRIVER = Platform.OS !== 'web';
+const EDGE_HIT_WIDTH = 26;
+const SWIPE_ACTIVATE_DX = 16;
 const COMPLETE_VELOCITY_X = 0.45;
 
 /**
@@ -17,21 +16,34 @@ export default function SwipeBackContainer({
   enabled = false,
   onSwipeBack,
   resetKey,
+  transparentRoot = false,
   children,
 }) {
+  const { width: rawWidth } = useWindowDimensions();
+  const screenWidth = Math.max(320, Math.round(rawWidth) || 375);
+  const completeDistance = screenWidth * 0.28;
+
   const translateX = useRef(new Animated.Value(0)).current;
   const enabledRef = useRef(enabled);
   const onSwipeBackRef = useRef(onSwipeBack);
+  const screenWidthRef = useRef(screenWidth);
+  const completingRef = useRef(false);
+
+  useEffect(() => {
+    screenWidthRef.current = screenWidth;
+  }, [screenWidth]);
 
   useEffect(() => {
     enabledRef.current = enabled;
     onSwipeBackRef.current = onSwipeBack;
     if (!enabled) {
+      completingRef.current = false;
       translateX.setValue(0);
     }
   }, [enabled, onSwipeBack, translateX]);
 
   useEffect(() => {
+    completingRef.current = false;
     translateX.setValue(0);
   }, [resetKey, translateX]);
 
@@ -40,7 +52,7 @@ export default function SwipeBackContainer({
       toValue: 0,
       tension: 85,
       friction: 13,
-      useNativeDriver: true,
+      useNativeDriver: USE_NATIVE_DRIVER,
     }).start();
   };
 
@@ -49,7 +61,11 @@ export default function SwipeBackContainer({
       PanResponder.create({
         onStartShouldSetPanResponder: () => false,
         onMoveShouldSetPanResponderCapture: (_, gestureState) => {
-          if (!enabledRef.current || typeof onSwipeBackRef.current !== 'function') {
+          if (
+            completingRef.current ||
+            !enabledRef.current ||
+            typeof onSwipeBackRef.current !== 'function'
+          ) {
             return false;
           }
           const startedAtLeftEdge = gestureState.x0 <= EDGE_HIT_WIDTH;
@@ -59,23 +75,34 @@ export default function SwipeBackContainer({
           return startedAtLeftEdge && isHorizontalRight;
         },
         onPanResponderMove: (_, gestureState) => {
-          const clamped = Math.max(0, Math.min(SCREEN_WIDTH, gestureState.dx));
+          const width = screenWidthRef.current;
+          const clamped = Math.max(0, Math.min(width, gestureState.dx));
           translateX.setValue(clamped);
         },
         onPanResponderTerminationRequest: () => false,
         onPanResponderRelease: (_, gestureState) => {
+          const width = screenWidthRef.current;
           const shouldNavigateBack =
-            gestureState.dx > COMPLETE_DISTANCE ||
+            gestureState.dx > width * 0.28 ||
             (gestureState.dx > 45 && gestureState.vx > COMPLETE_VELOCITY_X);
 
-          if (shouldNavigateBack) {
+          if (shouldNavigateBack && !completingRef.current) {
+            completingRef.current = true;
             Animated.timing(translateX, {
-              toValue: SCREEN_WIDTH,
+              toValue: width,
               duration: 160,
-              useNativeDriver: true,
-            }).start(() => {
-              translateX.setValue(0);
+              useNativeDriver: USE_NATIVE_DRIVER,
+            }).start(({ finished }) => {
+              if (!finished) {
+                completingRef.current = false;
+                resetPosition();
+                return;
+              }
               onSwipeBackRef.current?.();
+              requestAnimationFrame(() => {
+                completingRef.current = false;
+                translateX.setValue(0);
+              });
             });
             return;
           }
@@ -83,14 +110,16 @@ export default function SwipeBackContainer({
           resetPosition();
         },
         onPanResponderTerminate: () => {
-          resetPosition();
+          if (!completingRef.current) {
+            resetPosition();
+          }
         },
       }),
     [translateX]
   );
 
   const backdropOpacity = translateX.interpolate({
-    inputRange: [0, SCREEN_WIDTH * 0.35, SCREEN_WIDTH],
+    inputRange: [0, screenWidth * 0.35, screenWidth],
     outputRange: [0, 0.12, 0],
     extrapolate: 'clamp',
   });
@@ -102,20 +131,25 @@ export default function SwipeBackContainer({
   });
 
   const hintScale = translateX.interpolate({
-    inputRange: [0, 30, COMPLETE_DISTANCE],
+    inputRange: [0, 30, completeDistance],
     outputRange: [0.75, 0.92, 1.05],
     extrapolate: 'clamp',
   });
 
   const hintTranslateX = translateX.interpolate({
-    inputRange: [0, COMPLETE_DISTANCE],
+    inputRange: [0, completeDistance],
     outputRange: [-18, 14],
     extrapolate: 'clamp',
   });
 
+  const swipeActive = enabled && Platform.OS !== 'web';
+
   return (
-    <View style={styles.root} {...panResponder.panHandlers}>
-      {enabled ? (
+    <View
+      style={[styles.root, transparentRoot && styles.rootTransparent]}
+      {...(swipeActive ? panResponder.panHandlers : {})}
+    >
+      {swipeActive ? (
         <Animated.View
           pointerEvents="none"
           style={[styles.underlayBackdrop, { opacity: backdropOpacity }]}
@@ -138,7 +172,7 @@ export default function SwipeBackContainer({
       <Animated.View
         style={[
           styles.pageLayer,
-          enabled ? { transform: [{ translateX }] } : null,
+          swipeActive ? { transform: [{ translateX }] } : null,
         ]}
       >
         {children}
@@ -151,6 +185,9 @@ const styles = StyleSheet.create({
   root: {
     flex: 1,
     backgroundColor: COLORS.background,
+  },
+  rootTransparent: {
+    backgroundColor: 'transparent',
   },
   underlayBackdrop: {
     ...StyleSheet.absoluteFillObject,

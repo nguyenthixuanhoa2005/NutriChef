@@ -11,5 +11,7 @@ export { EmptyState, LoadingState } from './components/StateViews';
 export { AppModal, NoticeModal } from './components/AppModal';
 export { StatCard } from './components/StatCard';
 export { AuthLayout } from './components/AuthLayout';
-export { ScreenShell } from './components/ScreenShell';
+export { BrandLogo } from './components/BrandLogo';
+export { SafeTopView } from './components/SafeTopView';
+export { ScreenShell, UnifiedChromeProvider, useUnifiedChrome } from './components/ScreenShell';
 export { IngredientPrepList } from './components/IngredientPrepList';

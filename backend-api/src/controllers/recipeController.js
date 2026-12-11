@@ -552,6 +552,115 @@ const removeFavorite = async (req, res) => {
     }
 };
 
+// GET /api/recipes/video-embed/:videoId
+const renderYouTubeEmbedPage = (req, res) => {
+    const videoId = String(req.params.videoId || '').trim();
+    if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) {
+        return res.status(400).send('Invalid video ID');
+    }
+
+    const loopEnabled = String(req.query.loop || '1') !== '0';
+
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    return res.send(`<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="referrer" content="strict-origin-when-cross-origin" />
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; background: #0f172a; overflow: hidden; }
+    #player { width: 100%; height: 100%; }
+  </style>
+</head>
+<body>
+  <div id="player"></div>
+  <script src="https://www.youtube.com/iframe_api"></script>
+  <script>
+    var player = null;
+    var loopOn = ${loopEnabled ? 'true' : 'false'};
+    var isPlaying = true;
+
+    function notifyRN(payload) {
+      if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
+        window.ReactNativeWebView.postMessage(JSON.stringify(payload));
+      }
+    }
+
+    function onYouTubeIframeAPIReady() {
+      player = new YT.Player('player', {
+        videoId: '${videoId}',
+        playerVars: {
+          autoplay: 1,
+          playsinline: 1,
+          rel: 0,
+          modestbranding: 1,
+          controls: 1,
+          fs: 1,
+          enablejsapi: 1,
+          origin: window.location.origin
+        },
+        events: {
+          onReady: function(e) {
+            notifyRN({ type: 'ready' });
+            e.target.playVideo();
+          },
+          onStateChange: function(e) {
+            if (e.data === YT.PlayerState.PLAYING) {
+              isPlaying = true;
+              notifyRN({ type: 'state', playing: true });
+            } else if (e.data === YT.PlayerState.PAUSED) {
+              isPlaying = false;
+              notifyRN({ type: 'state', playing: false });
+            } else if (e.data === YT.PlayerState.ENDED) {
+              if (loopOn && player) {
+                player.seekTo(0, true);
+                player.playVideo();
+              } else {
+                isPlaying = false;
+                notifyRN({ type: 'state', playing: false });
+              }
+            }
+          },
+          onError: function(e) {
+            notifyRN({ type: 'error', code: e.data });
+          }
+        }
+      });
+    }
+
+    window.__ncSeekBy = function(delta) {
+      if (!player || typeof player.getCurrentTime !== 'function') return;
+      var dur = typeof player.getDuration === 'function' ? player.getDuration() : 9999;
+      var next = Math.max(0, Math.min(dur || 9999, player.getCurrentTime() + delta));
+      player.seekTo(next, true);
+    };
+
+    window.__ncTogglePlay = function() {
+      if (!player) return;
+      if (isPlaying) {
+        player.pauseVideo();
+      } else {
+        player.playVideo();
+      }
+    };
+
+    window.__ncReplay = function() {
+      if (!player) return;
+      player.seekTo(0, true);
+      player.playVideo();
+    };
+
+    window.__ncSetLoop = function(enabled) {
+      loopOn = Boolean(enabled);
+    };
+  </script>
+</body>
+</html>`);
+};
+
 module.exports = {
     getTrending,
     getFavorites,
@@ -563,4 +672,5 @@ module.exports = {
     getMySubmissions,
     addFavorite,
     removeFavorite,
+    renderYouTubeEmbedPage,
 };

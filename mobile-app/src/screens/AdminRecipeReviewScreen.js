@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -6,6 +6,7 @@ import {
   Modal,
   Platform,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -21,6 +22,7 @@ import {
   COLORS,
   FilterChips,
   LoadingState,
+  PageHeader,
   ScreenShell,
   SearchBar,
   StatusBadge,
@@ -173,7 +175,19 @@ const toStepsArray = (value) =>
     .split(/\n+/)
     .map((line) => String(line || '').trim())
     .filter(Boolean)
-    .map((content, index) => ({ step: index + 1, content }));
+    .map((line, index) => {
+      const pipeIndex = line.indexOf('|');
+      if (pipeIndex > 0) {
+        const content = line.slice(0, pipeIndex).trim();
+        const videoUrl = line.slice(pipeIndex + 1).trim();
+        if (content) {
+          return videoUrl
+            ? { step: index + 1, content, video_url: videoUrl }
+            : { step: index + 1, content };
+        }
+      }
+      return { step: index + 1, content: line };
+    });
 
 const validateAdminCreateForm = (form) => {
   const nextErrors = {};
@@ -220,6 +234,8 @@ const validateAdminCreateForm = (form) => {
 
 export default function AdminRecipeReviewScreen({
   user,
+  isActive = true,
+  modeRequest = null,
   onBackToAdmin,
   onLogout,
   onNavigateOverview,
@@ -231,6 +247,7 @@ export default function AdminRecipeReviewScreen({
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(false);
   const [loadingRecipes, setLoadingRecipes] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [workingId, setWorkingId] = useState(null);
   const [submissions, setSubmissions] = useState([]);
   const [recipes, setRecipes] = useState([]);
@@ -242,6 +259,20 @@ export default function AdminRecipeReviewScreen({
   const [creating, setCreating] = useState(false);
   const [createErrors, setCreateErrors] = useState({});
   const [uploading, setUploading] = useState(false);
+  const hasLoadedRef = useRef(false);
+  const wasActiveRef = useRef(isActive);
+
+  useEffect(() => {
+    if (modeRequest?.mode) {
+      setQuery('');
+      setViewMode(modeRequest.mode);
+    }
+  }, [modeRequest]);
+
+  const pendingCount = useMemo(
+    () => submissions.filter((item) => String(item.status).toUpperCase() === 'PENDING').length,
+    [submissions]
+  );
 
   const filtered = useMemo(() => {
     const text = String(query || '').toLowerCase().trim();
@@ -276,27 +307,38 @@ export default function AdminRecipeReviewScreen({
   const selectedIngredients = useMemo(() => safeArray(selected?.ingredients_json), [selected]);
   const selectedSteps = useMemo(() => safeArray(selected?.steps_json), [selected]);
 
-  const fetchRecipes = useCallback(async () => {
+  const fetchRecipes = useCallback(async (silent = false) => {
     try {
-      setLoadingRecipes(true);
+      if (!silent) {
+        setLoadingRecipes(true);
+      }
       const data = await authRequest('/api/admin/recipes');
       setRecipes(Array.isArray(data?.recipes) ? data.recipes : []);
+      hasLoadedRef.current = true;
     } catch (error) {
-      Alert.alert('Không thể tải dữ liệu', getFriendlyErrorMessage(error, 'Không thể tải danh sách công thức.'));
+      if (!silent) {
+        Alert.alert('Không thể tải dữ liệu', getFriendlyErrorMessage(error, 'Không thể tải danh sách công thức.'));
+      }
     } finally {
       setLoadingRecipes(false);
+      setRefreshing(false);
     }
   }, []);
 
-  const fetchSubmissions = useCallback(async () => {
+  const fetchSubmissions = useCallback(async (silent = false) => {
     try {
-      setLoading(true);
+      if (!silent) {
+        setLoading(true);
+      }
       const data = await authRequest('/api/admin/recipe-submissions?status=ALL');
       setSubmissions(Array.isArray(data?.submissions) ? data.submissions : []);
     } catch (error) {
-      Alert.alert('Không thể tải dữ liệu', getFriendlyErrorMessage(error, 'Không thể tải danh sách công thức chờ duyệt.'));
+      if (!silent) {
+        Alert.alert('Không thể tải dữ liệu', getFriendlyErrorMessage(error, 'Không thể tải danh sách công thức chờ duyệt.'));
+      }
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   }, []);
 
@@ -304,6 +346,15 @@ export default function AdminRecipeReviewScreen({
     fetchRecipes();
     fetchSubmissions();
   }, [fetchRecipes, fetchSubmissions]);
+
+  useEffect(() => {
+    const wasActive = wasActiveRef.current;
+    wasActiveRef.current = isActive;
+    if (isActive && !wasActive && hasLoadedRef.current) {
+      fetchRecipes(true);
+      fetchSubmissions(true);
+    }
+  }, [fetchRecipes, fetchSubmissions, isActive]);
 
   const pickAndUploadImage = async () => {
     try {
@@ -363,7 +414,12 @@ export default function AdminRecipeReviewScreen({
       .join('\n');
       
     const stepsText = safeArray(recipe.steps_json)
-      .map((s) => s.content || '')
+      .map((s) => {
+        const content = String(s?.content || '').trim();
+        const videoUrl = String(s?.video_url || '').trim();
+        if (!content) return '';
+        return videoUrl ? `${content} | ${videoUrl}` : content;
+      })
       .filter(Boolean)
       .join('\n');
 
@@ -485,7 +541,6 @@ export default function AdminRecipeReviewScreen({
       activeKey="recipes"
       isGuest={false}
       user={user}
-      backgroundColor={COLORS.surfaceSubtle}
       onLogout={onLogout}
       navHandlers={{
         overview: onNavigateOverview,
@@ -495,71 +550,94 @@ export default function AdminRecipeReviewScreen({
         profile: onLogout,
       }}
     >
-      {viewMode === 'catalog' ? (
-        <View style={styles.topActions}>
-          <SearchBar
-            value={query}
-            onChangeText={setQuery}
-            placeholder="Tìm tên món hoặc tác giả..."
-            style={styles.searchWrap}
-          />
-          <View style={styles.catalogActionRow}>
-            <Pressable
-              style={styles.reviewButton}
-              onPress={() => {
+      <View style={styles.topActions}>
+        <PageHeader
+          title="Quản lý công thức"
+          subtitle={`${recipes.length} công thức • ${pendingCount} chờ duyệt`}
+          rightIcon={viewMode === 'catalog' ? 'plus' : 'refresh-cw'}
+          rightIconColor={viewMode === 'catalog' ? COLORS.white : COLORS.admin}
+          rightButtonBg={viewMode === 'catalog' ? COLORS.admin : COLORS.adminSoft}
+          onRightPress={
+            viewMode === 'catalog'
+              ? () => {
+                  setCreateErrors({});
+                  setCreateOpen(true);
+                }
+              : () => fetchSubmissions(false)
+          }
+          style={styles.pageHeader}
+        />
+
+        <SearchBar
+          value={query}
+          onChangeText={setQuery}
+          placeholder={
+            viewMode === 'catalog'
+              ? 'Tìm tên món hoặc tác giả...'
+              : 'Tìm công thức hoặc người gửi...'
+          }
+        />
+
+        <View style={styles.modeTabRow}>
+          <Pressable
+            style={[styles.modeTabBtn, viewMode === 'catalog' && styles.modeTabBtnActive]}
+            onPress={() => {
+              if (viewMode !== 'catalog') {
+                setQuery('');
+                setViewMode('catalog');
+              }
+            }}
+          >
+            <Text style={[styles.modeTabText, viewMode === 'catalog' && styles.modeTabTextActive]}>
+              Kho công thức ({recipes.length})
+            </Text>
+          </Pressable>
+
+          <Pressable
+            style={[styles.modeTabBtn, viewMode === 'review' && styles.modeTabBtnActive]}
+            onPress={() => {
+              if (viewMode !== 'review') {
                 setQuery('');
                 setViewMode('review');
-              }}
-            >
-              <Feather name="check-square" size={14} color={COLORS.primaryDark} />
-              <Text style={styles.reviewButtonText}>Duyệt công thức</Text>
-            </Pressable>
-            <AppButton
-              title="Thêm công thức"
-              size="sm"
-              leftIcon={<Feather name="plus" size={16} color={COLORS.white} />}
-              onPress={() => {
-                setCreateErrors({});
-                setCreateOpen(true);
-              }}
-              style={styles.addButton}
-            />
-          </View>
+              }
+            }}
+          >
+            <Text style={[styles.modeTabText, viewMode === 'review' && styles.modeTabTextActive]}>
+              Chờ duyệt ({pendingCount})
+            </Text>
+          </Pressable>
         </View>
-      ) : (
-        <View style={styles.topActions}>
-          <View style={styles.reviewTopRow}>
-            <Pressable
-              style={styles.reviewBackButton}
-              onPress={async () => {
-                setQuery('');
-                await fetchRecipes();
-                setViewMode('catalog');
-              }}
-            >
-              <Feather name="arrow-left" size={16} color={COLORS.textSecondary} />
-              <Text style={styles.reviewBackText}>Về kho công thức</Text>
-            </Pressable>
-          </View>
-          <SearchBar
-            value={query}
-            onChangeText={setQuery}
-            placeholder="Tìm công thức hoặc người gửi..."
-            style={styles.searchWrap}
-          />
+
+        {viewMode === 'review' ? (
           <FilterChips
             options={REVIEW_FILTERS}
             selectedKey={activeFilter}
             onSelect={setActiveFilter}
+            variant="admin"
             style={styles.chipScroller}
           />
-        </View>
-      )}
+        ) : null}
+      </View>
 
-      {viewMode === 'catalog' && loadingRecipes ? (
-        <LoadingState message="Đang tải công thức..." />
+      {viewMode === 'catalog' && loadingRecipes && recipes.length === 0 ? (
+        <LoadingState message="Đang tải công thức..." color={COLORS.admin} />
       ) : viewMode === 'catalog' ? (
-        <ScrollView style={styles.listScroll} contentContainerStyle={styles.listContent} keyboardShouldPersistTaps="handled">
+        <ScrollView
+          style={styles.listScroll}
+          contentContainerStyle={styles.listContent}
+          keyboardShouldPersistTaps="handled"
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={() => {
+                setRefreshing(true);
+                fetchRecipes(true);
+              }}
+              tintColor={COLORS.admin}
+              colors={[COLORS.admin]}
+            />
+          }
+        >
           {filteredRecipes.length === 0 ? (
             <Text style={styles.emptyText}>Không có công thức phù hợp.</Text>
           ) : (
@@ -611,9 +689,24 @@ export default function AdminRecipeReviewScreen({
           )}
         </ScrollView>
       ) : (
-        <ScrollView style={styles.listScroll} contentContainerStyle={styles.listContent} keyboardShouldPersistTaps="handled">
-          {loading ? (
-            <ActivityIndicator size="small" color={COLORS.primary} style={styles.reviewLoading} />
+        <ScrollView
+          style={styles.listScroll}
+          contentContainerStyle={styles.listContent}
+          keyboardShouldPersistTaps="handled"
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={() => {
+                setRefreshing(true);
+                fetchSubmissions(true);
+              }}
+              tintColor={COLORS.admin}
+              colors={[COLORS.admin]}
+            />
+          }
+        >
+          {loading && submissions.length === 0 ? (
+            <ActivityIndicator size="small" color={COLORS.admin} style={styles.reviewLoading} />
           ) : filtered.length === 0 ? (
             <Text style={styles.emptyText}>Không có công thức cần duyệt.</Text>
           ) : (
@@ -709,6 +802,7 @@ export default function AdminRecipeReviewScreen({
                   setForm((c) => ({ ...c, dishType: key }));
                   setCreateErrors((prev) => ({ ...prev, dishType: null }));
                 }}
+                variant="admin"
               />
               {createErrors.dishType ? <Text style={styles.fieldError}>{createErrors.dishType}</Text> : null}
 
@@ -720,6 +814,7 @@ export default function AdminRecipeReviewScreen({
                   setForm((c) => ({ ...c, difficulty: key }));
                   setCreateErrors((prev) => ({ ...prev, difficulty: null }));
                 }}
+                variant="admin"
               />
               {createErrors.difficulty ? <Text style={styles.fieldError}>{createErrors.difficulty}</Text> : null}
 
@@ -803,8 +898,8 @@ export default function AdminRecipeReviewScreen({
                   onPress={pickAndUploadImage}
                   disabled={uploading}
                 >
-                  <Feather name={uploading ? 'loader' : 'upload-cloud'} size={14} color={COLORS.primary} />
-                  <Text style={styles.uploadBtnText}>{uploading ? 'Đang tải...' : 'Tải ảnh lên'}</Text>
+                  <Feather name={uploading ? 'loader' : 'upload-cloud'} size={14} color={COLORS.admin} />
+                  <Text style={[styles.uploadBtnText, { color: COLORS.admin }]}>{uploading ? 'Đang tải...' : 'Tải ảnh lên'}</Text>
                 </Pressable>
               </View>
             </ScrollView>
@@ -933,75 +1028,53 @@ export default function AdminRecipeReviewScreen({
 
 const styles = StyleSheet.create({
   topActions: {
-    paddingHorizontal: 14,
-    paddingTop: 12,
-    gap: 8,
+    paddingHorizontal: 16,
+    paddingTop: 16,
+    gap: 12,
   },
-  searchWrap: {
-    height: 44,
-    borderRadius: THEME.radius.sm,
+  pageHeader: {
+    marginBottom: 0,
   },
-  addButton: {
+  modeTabRow: {
+    flexDirection: 'row',
+    backgroundColor: COLORS.surfaceMuted,
+    borderRadius: THEME.radius.md,
+    padding: 4,
+    gap: 4,
+  },
+  modeTabBtn: {
     flex: 1,
-    minHeight: 40,
+    paddingVertical: 9,
     borderRadius: THEME.radius.sm,
-  },
-  catalogActionRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  reviewButton: {
-    minHeight: 40,
-    paddingHorizontal: 12,
-    borderRadius: THEME.radius.sm,
-    borderWidth: 1,
-    borderColor: COLORS.primaryBorderStrong,
-    backgroundColor: COLORS.primarySoft,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  reviewButtonText: {
-    color: COLORS.primaryDark,
-    fontWeight: '800',
-    fontSize: 12,
-  },
-  reviewTopRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  reviewBackButton: {
-    minHeight: 35,
-    minWidth: 150,
-    borderRadius: 15,
-    borderWidth: 1,
-    borderColor: COLORS.divider,
-    backgroundColor: COLORS.surface,
-    paddingHorizontal: 18,
-    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
   },
-  reviewBackText: {
-    color: COLORS.textSecondary,
+  modeTabBtnActive: {
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.adminBorder,
+    ...THEME.shadow.soft,
+  },
+  modeTabText: {
+    fontSize: 13,
     fontWeight: '700',
-    fontSize: 14,
+    color: COLORS.textMuted,
+  },
+  modeTabTextActive: {
+    color: COLORS.admin,
   },
   chipScroller: {
-    marginTop: 4,
-    maxHeight: 44,
+    marginTop: 2,
   },
   listScroll: {
-    marginTop: 6,
+    marginTop: 8,
     flex: 1,
   },
   listContent: {
-    paddingHorizontal: 14,
-    paddingTop: 12,
-    paddingBottom: 32,
-    gap: 10,
+    paddingHorizontal: 16,
+    paddingTop: 8,
+    paddingBottom: 24,
+    gap: 12,
   },
   reviewLoading: {
     marginTop: 10,
@@ -1023,7 +1096,8 @@ const styles = StyleSheet.create({
   },
   itemCard: {
     borderRadius: THEME.radius.md,
-    padding: 12,
+    borderColor: COLORS.borderSubtle,
+    padding: 14,
     gap: 6,
   },
   itemHeader: {

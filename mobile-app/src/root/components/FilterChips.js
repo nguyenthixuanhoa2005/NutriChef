@@ -40,27 +40,39 @@ export function FilterChips({
   }
 
   return (
-    <ScrollView
-      horizontal
-      showsHorizontalScrollIndicator={false}
-      style={style}
-      contentContainerStyle={[styles.scrollContent, contentContainerStyle]}
-    >
-      {chips}
-    </ScrollView>
+    <View style={[styles.scrollWrap, style]}>
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        style={styles.scroll}
+        contentContainerStyle={[styles.scrollContent, contentContainerStyle]}
+      >
+        {chips}
+      </ScrollView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
+  scrollWrap: {
+    flexGrow: 0,
+    flexShrink: 0,
+  },
+  scroll: {
+    flexGrow: 0,
+  },
   scrollContent: {
     gap: 8,
     paddingVertical: 2,
+    alignItems: 'center',
   },
   rowWrap: {
     flexDirection: 'row',
     gap: 8,
+    flexShrink: 0,
   },
   chip: {
+    minHeight: 36,
     paddingHorizontal: 14,
     paddingVertical: 8,
     borderRadius: THEME.radius.pill,
@@ -75,6 +87,7 @@ const styles = StyleSheet.create({
   },
   chipText: {
     fontSize: 13,
+    lineHeight: 18,
     fontFamily: THEME.fonts.bold,
     fontWeight: '700',
     color: COLORS.textMuted,

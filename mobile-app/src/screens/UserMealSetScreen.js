@@ -22,6 +22,7 @@ import {
   FONT_REGULAR,
   IngredientPrepList,
   ScreenShell,
+  useUnifiedChrome,
 } from '../root';
 import { getFriendlyErrorMessage } from '../utils/errorMessages';
 
@@ -346,6 +347,7 @@ export default function UserMealSetScreen({
   onOpenRecipeDetail,
   onAchievementPress,
 }) {
+  const { setPagerSwipeLocked } = useUnifiedChrome();
   const [mealTime, setMealTime] = useState(() => cachedMealScreenState?.mealTime || 'lunch');
   const [mealGoal, setMealGoal] = useState(() => cachedMealScreenState?.mealGoal || 'maintain');
   const [targetCalories, setTargetCalories] = useState(() => cachedMealScreenState?.targetCalories || 650);
@@ -857,7 +859,7 @@ export default function UserMealSetScreen({
       user={user}
       usageCount={usageCount}
       showBottomNav={!isGuest}
-      backgroundColor={COLORS.surfaceSubtle}
+      backgroundColor={COLORS.background}
       onLoginPress={onLoginPress}
       onSignupPress={onSignupPress}
       onUpgradePress={onNavigateUpgrade}
@@ -930,6 +932,8 @@ export default function UserMealSetScreen({
               maximumValue={CALORIE_MAX}
               step={CALORIE_STEP}
               value={targetCalories}
+              onSlidingStart={() => setPagerSwipeLocked(true)}
+              onSlidingComplete={() => setPagerSwipeLocked(false)}
               onValueChange={handleCaloriesChange}
               minimumTrackTintColor={COLORS.primary}
               maximumTrackTintColor={COLORS.divider}

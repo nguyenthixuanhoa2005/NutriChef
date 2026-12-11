@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { Alert, FlatList, StyleSheet, Text, View } from 'react-native';
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 import { getAchievements, equipTitle } from '../services/achievementApi';
@@ -67,6 +67,7 @@ const AchievementItem = ({ item, onEquip, isEquipped }) => {
 
 export default function AchievementScreen({
   user,
+  isActive = true,
   onBack,
   onNavigateSuggest,
   onNavigateMeal,
@@ -80,16 +81,21 @@ export default function AchievementScreen({
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [equippedTitle, setEquippedTitle] = useState(user?.equippedTitle || null);
+  const hasLoadedRef = useRef(false);
+  const wasActiveRef = useRef(isActive);
 
-  const fetchAchievements = useCallback(async () => {
+  const fetchAchievements = useCallback(async (silent = false) => {
     try {
       const data = await getAchievements();
       if (data.status === 'success') {
         setAchievements(data.achievements || []);
       }
+      hasLoadedRef.current = true;
     } catch (error) {
       console.error('Lỗi tải thành tựu:', error);
-      Alert.alert('Thông báo', getFriendlyErrorMessage(error, 'Không thể tải danh sách thành tựu. Vui lòng thử lại.'));
+      if (!silent) {
+        Alert.alert('Thông báo', getFriendlyErrorMessage(error, 'Không thể tải danh sách thành tựu. Vui lòng thử lại.'));
+      }
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -99,6 +105,14 @@ export default function AchievementScreen({
   useEffect(() => {
     fetchAchievements();
   }, [fetchAchievements]);
+
+  useEffect(() => {
+    const wasActive = wasActiveRef.current;
+    wasActiveRef.current = isActive;
+    if (isActive && !wasActive && hasLoadedRef.current) {
+      fetchAchievements(true);
+    }
+  }, [fetchAchievements, isActive]);
 
   const handleEquip = async (title) => {
     try {
@@ -129,45 +143,43 @@ export default function AchievementScreen({
         shopping: onNavigateShopping,
       }}
     >
-      <View style={styles.headerWrap}>
+      <View style={styles.container}>
         <PageHeader title="Thành tựu & Danh hiệu" onBack={onBack} style={styles.pageHeader} />
-      </View>
 
-      {loading ? (
-        <LoadingState message="Đang tải thành tựu..." />
-      ) : (
-        <FlatList
-          data={achievements}
-          keyExtractor={(item) => item.achievement_id.toString()}
-          renderItem={({ item }) => (
-            <AchievementItem
-              item={item}
-              onEquip={handleEquip}
-              isEquipped={equippedTitle === item.title_reward}
-            />
-          )}
-          contentContainerStyle={styles.listContent}
-          refreshing={refreshing}
-          onRefresh={() => {
-            setRefreshing(true);
-            fetchAchievements();
-          }}
-          ListEmptyComponent={
-            <EmptyState icon="award" title="Chưa có thành tựu nào." />
-          }
-        />
-      )}
+        {loading ? (
+          <LoadingState message="Đang tải thành tựu..." />
+        ) : (
+          <FlatList
+            data={achievements}
+            keyExtractor={(item) => item.achievement_id.toString()}
+            renderItem={({ item }) => (
+              <AchievementItem
+                item={item}
+                onEquip={handleEquip}
+                isEquipped={equippedTitle === item.title_reward}
+              />
+            )}
+            contentContainerStyle={styles.listContent}
+            refreshing={refreshing}
+            onRefresh={() => {
+              setRefreshing(true);
+              fetchAchievements();
+            }}
+            ListEmptyComponent={
+              <EmptyState icon="award" title="Chưa có thành tựu nào." />
+            }
+          />
+        )}
+      </View>
     </ScreenShell>
   );
 }
 
 const styles = StyleSheet.create({
-  headerWrap: {
-    backgroundColor: COLORS.surface,
+  container: {
+    flex: 1,
     paddingHorizontal: 16,
-    paddingTop: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.border,
+    paddingTop: 16,
   },
   pageHeader: {
     marginBottom: 12,

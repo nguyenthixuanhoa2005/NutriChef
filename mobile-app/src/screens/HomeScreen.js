@@ -7,6 +7,7 @@ import {
   FlatList,
   Image,
   Keyboard,
+  Platform,
   Pressable,
   Share,
   StyleSheet,
@@ -31,6 +32,7 @@ const SPOTLIGHT_CARD_WIDTH = Math.min(310, Math.round(SCREEN_WIDTH * 0.78));
 const SPOTLIGHT_CARD_GAP = 12;
 const PAGE_SIZE = 10;
 const MAX_FREE_USAGE = 3;
+const USE_NATIVE_DRIVER = Platform.OS !== 'web';
 
 const FALLBACK_RECIPE_IMAGE =
   'https://res.cloudinary.com/dv1cw8gbs/image/upload/v1796950737/app-goi-y/recipes/seed_restaurantFallback.jpg';
@@ -105,8 +107,8 @@ const SkeletonHomeView = () => {
   useEffect(() => {
     const loop = Animated.loop(
       Animated.sequence([
-        Animated.timing(pulse, { toValue: 0.95, duration: 750, useNativeDriver: true }),
-        Animated.timing(pulse, { toValue: 0.45, duration: 750, useNativeDriver: true }),
+        Animated.timing(pulse, { toValue: 0.95, duration: 750, useNativeDriver: USE_NATIVE_DRIVER }),
+        Animated.timing(pulse, { toValue: 0.45, duration: 750, useNativeDriver: USE_NATIVE_DRIVER }),
       ])
     );
     loop.start();
@@ -368,6 +370,7 @@ export default function HomeScreen({
   isGuest,
   user,
   usageCount = 0,
+  isActive = true,
 }) {
   const [searchText, setSearchText] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
@@ -388,6 +391,12 @@ export default function HomeScreen({
   const spotlightRecipesRef = useRef([]);
   const loadingMoreRef = useRef(false);
   const requestSeqRef = useRef(0);
+  const wasActiveRef = useRef(isActive);
+  const mountedRef = useRef(true);
+
+  useEffect(() => () => {
+    mountedRef.current = false;
+  }, []);
 
   const isPremiumUser = Boolean(
     user?.premium && (!user.premium.expiryDate || new Date(user.premium.expiryDate) > new Date())
@@ -458,7 +467,7 @@ export default function HomeScreen({
           request(`/api/recipes/trending?${params.toString()}`),
         ]);
 
-        if (seq !== requestSeqRef.current) {
+        if (seq !== requestSeqRef.current || !mountedRef.current) {
           return;
         }
 
@@ -472,7 +481,7 @@ export default function HomeScreen({
             fallbackParams.set('dishType', selectedDishFilter);
           }
           data = await request(`/api/recipes/trending?${fallbackParams.toString()}`);
-          if (seq !== requestSeqRef.current) {
+          if (seq !== requestSeqRef.current || !mountedRef.current) {
             return;
           }
         }
@@ -532,7 +541,7 @@ export default function HomeScreen({
           return [...prev, ...uniqueNext];
         });
       } catch (error) {
-        if (seq === requestSeqRef.current && !append) {
+        if (mountedRef.current && seq === requestSeqRef.current && !append) {
           Alert.alert(
             'Không thể tải dữ liệu',
             getFriendlyErrorMessage(error, 'Không thể tải danh sách công thức. Vui lòng thử lại.')
@@ -547,8 +556,10 @@ export default function HomeScreen({
       } finally {
         if (append) {
           loadingMoreRef.current = false;
-          setLoadingMore(false);
-        } else if (seq === requestSeqRef.current) {
+          if (mountedRef.current) {
+            setLoadingMore(false);
+          }
+        } else if (mountedRef.current && seq === requestSeqRef.current) {
           setRefreshing(false);
           setLoadingInitial(false);
         }
@@ -561,6 +572,31 @@ export default function HomeScreen({
     fetchRecipesPage({ pageToLoad: 1, append: false, isPullRefresh: false });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [debouncedSearch, selectedDishFilter, isGuest]);
+
+  useEffect(() => {
+    const wasActive = wasActiveRef.current;
+    wasActiveRef.current = isActive;
+    if (!isActive || wasActive || isGuest) {
+      return undefined;
+    }
+
+    let cancelled = false;
+    loadFavoriteIds().then((nextFavIds) => {
+      if (cancelled || !(nextFavIds instanceof Set)) {
+        return;
+      }
+      setSpotlightRecipes((prev) =>
+        prev.map((item) => ({ ...item, isFavorite: nextFavIds.has(item.id) }))
+      );
+      setGridRecipes((prev) =>
+        prev.map((item) => ({ ...item, isFavorite: nextFavIds.has(item.id) }))
+      );
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isActive, isGuest, loadFavoriteIds]);
 
   const handleRefresh = useCallback(() => {
     fetchRecipesPage({ pageToLoad: 1, append: false, isPullRefresh: true });
@@ -744,7 +780,6 @@ export default function HomeScreen({
           initialNumToRender={6}
           maxToRenderPerBatch={6}
           windowSize={7}
-          removeClippedSubviews
           refreshing={refreshing}
           onRefresh={handleRefresh}
           onEndReached={handleLoadMore}

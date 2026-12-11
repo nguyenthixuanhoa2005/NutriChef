@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert,
   Dimensions,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -21,7 +22,7 @@ import {
 } from '../root';
 
 const { width } = Dimensions.get('window');
-const CARD_HALF_WIDTH = (width - 52) / 2;
+const CARD_HALF_WIDTH = (width - 44) / 2;
 
 const ManagementCard = ({ title, subtitle, icon, color, onPress, badge }) => (
   <AppCard onPress={onPress} style={styles.mgmtCard}>
@@ -40,6 +41,7 @@ const ManagementCard = ({ title, subtitle, icon, color, onPress, badge }) => (
 
 export default function AdminDashboardScreen({
   user,
+  isActive = true,
   onLogout,
   onNavigateIngredients,
   onNavigateRecipeReview,
@@ -49,23 +51,42 @@ export default function AdminDashboardScreen({
   const [stats, setStats] = useState(null);
   const [recentActivities, setRecentActivities] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const hasLoadedRef = useRef(false);
+  const wasActiveRef = useRef(isActive);
 
-  const fetchStats = useCallback(async () => {
+  const fetchStats = useCallback(async (silent = false, isPull = false) => {
     try {
-      setLoading(true);
+      if (isPull) {
+        setRefreshing(true);
+      } else if (!silent && !hasLoadedRef.current) {
+        setLoading(true);
+      }
       const data = await authRequest('/api/admin/stats');
       setStats(data?.stats || null);
       setRecentActivities(data?.recentActivities || []);
+      hasLoadedRef.current = true;
     } catch (error) {
-      Alert.alert('Lỗi', 'Không thể tải dữ liệu thống kê.');
+      if (!silent) {
+        Alert.alert('Lỗi', 'Không thể tải dữ liệu thống kê.');
+      }
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   }, []);
 
   useEffect(() => {
     fetchStats();
   }, [fetchStats]);
+
+  useEffect(() => {
+    const wasActive = wasActiveRef.current;
+    wasActiveRef.current = isActive;
+    if (isActive && !wasActive && hasLoadedRef.current) {
+      fetchStats(true);
+    }
+  }, [fetchStats, isActive]);
 
   const navHandlers = {
     overview: fetchStats,
@@ -85,23 +106,33 @@ export default function AdminDashboardScreen({
       onLogout={onLogout}
       navHandlers={navHandlers}
     >
-      {loading ? (
-        <LoadingState color={COLORS.admin} />
-      ) : (
-        <ScrollView
-          style={styles.mainContainer}
-          showsVerticalScrollIndicator={false}
-          contentContainerStyle={styles.scrollContent}
-        >
-          <PageHeader
-            title="Bảng quản trị"
-            subtitle="Chào mừng trở lại, Admin"
-            rightIcon="refresh-cw"
-            rightIconColor={COLORS.admin}
-            onRightPress={fetchStats}
-            titleStyle={styles.mainTitle}
-            style={styles.pageHeader}
+      <ScrollView
+        style={styles.mainContainer}
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={styles.scrollContent}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => fetchStats(false, true)}
+            tintColor={COLORS.admin}
+            colors={[COLORS.admin]}
           />
+        }
+      >
+        <PageHeader
+          title="Bảng quản trị"
+          subtitle="Chào mừng trở lại, Admin"
+          rightIcon="refresh-cw"
+          rightIconColor={COLORS.admin}
+          rightButtonBg={COLORS.adminSoft}
+          onRightPress={() => fetchStats(false, false)}
+          style={styles.pageHeader}
+        />
+
+        {loading && !stats ? (
+          <LoadingState color={COLORS.admin} />
+        ) : (
+          <>
 
           <View style={styles.statsGrid}>
             <StatCard
@@ -149,27 +180,27 @@ export default function AdminDashboardScreen({
               icon="check-circle"
               color={COLORS.success}
               badge={stats?.pendingSubmissions}
-              onPress={onNavigateRecipeReview}
+              onPress={() => onNavigateRecipeReview?.('review')}
             />
             <ManagementCard
               title="Người dùng"
               subtitle="Quản lý thành viên"
               icon="user-check"
               color={COLORS.warning}
-              onPress={onNavigateUsers || (() => Alert.alert('Thông báo', 'Tính năng đang được phát triển'))}
+              onPress={onNavigateUsers}
             />
             <ManagementCard
-              title="Báo cáo"
-              subtitle="Phân tích dữ liệu"
-              icon="pie-chart"
+              title="Giao dịch"
+              subtitle="Thanh toán & gói VIP"
+              icon="credit-card"
               color={COLORS.dangerRose}
-              onPress={() => Alert.alert('Thông báo', 'Tính năng đang được phát triển')}
+              onPress={onNavigateTransactions}
             />
           </View>
 
           <View style={styles.feedHeader}>
             <Text style={styles.groupLabel}>CÔNG THỨC MỚI NHẤT</Text>
-            <Pressable onPress={onNavigateRecipeReview}>
+            <Pressable onPress={() => onNavigateRecipeReview?.('catalog')}>
               <Text style={styles.textLink}>Xem tất cả</Text>
             </Pressable>
           </View>
@@ -198,8 +229,9 @@ export default function AdminDashboardScreen({
           </AppCard>
 
           <View style={{ height: 40 }} />
-        </ScrollView>
-      )}
+          </>
+        )}
+      </ScrollView>
     </ScreenShell>
   );
 }
@@ -207,17 +239,11 @@ export default function AdminDashboardScreen({
 const styles = StyleSheet.create({
   mainContainer: { flex: 1 },
   scrollContent: {
-    paddingHorizontal: 20,
+    paddingHorizontal: 16,
     paddingTop: 16,
   },
   pageHeader: {
-    marginBottom: 24,
-  },
-  mainTitle: {
-    fontSize: 28,
-    fontWeight: '900',
-    color: COLORS.textHeading,
-    letterSpacing: -0.5,
+    marginBottom: 18,
   },
   statsGrid: {
     flexDirection: 'row',
@@ -246,7 +272,7 @@ const styles = StyleSheet.create({
   },
   mgmtCard: {
     width: CARD_HALF_WIDTH,
-    borderRadius: 24,
+    borderRadius: 18,
     alignItems: 'center',
     borderColor: COLORS.borderSubtle,
   },
@@ -302,8 +328,8 @@ const styles = StyleSheet.create({
     marginBottom: 16,
   },
   feedContainer: {
-    borderRadius: 24,
-    paddingHorizontal: 20,
+    borderRadius: 18,
+    paddingHorizontal: 16,
     borderColor: COLORS.borderSubtle,
   },
   feedItem: {

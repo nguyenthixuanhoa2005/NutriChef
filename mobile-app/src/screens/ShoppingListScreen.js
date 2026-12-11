@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -23,6 +23,7 @@ export default function ShoppingListScreen({
   isGuest = false,
   user,
   usageCount,
+  isActive = true,
   canGoBack = false,
   backLabel = 'Quay lại',
   onGoBack,
@@ -45,11 +46,18 @@ export default function ShoppingListScreen({
   const [newItemQty, setNewItemQty] = useState('');
   const [newItemUnit, setNewItemUnit] = useState('');
 
-  const loadShoppingList = useCallback(async () => {
+  const hasLoadedRef = useRef(false);
+  const wasActiveRef = useRef(isActive);
+
+  const loadShoppingList = useCallback(async (silent = false) => {
     try {
+      if (!silent && !hasLoadedRef.current) {
+        setLoading(true);
+      }
       const storageKey = getShoppingListKey(user?.userId);
       const saved = await AsyncStorage.getItem(storageKey);
       setList(saved ? JSON.parse(saved) : []);
+      hasLoadedRef.current = true;
     } catch (e) {
       console.error('Failed to load shopping list', e);
     } finally {
@@ -60,6 +68,14 @@ export default function ShoppingListScreen({
   useEffect(() => {
     loadShoppingList();
   }, [loadShoppingList]);
+
+  useEffect(() => {
+    const wasActive = wasActiveRef.current;
+    wasActiveRef.current = isActive;
+    if (isActive && !wasActive && hasLoadedRef.current) {
+      loadShoppingList(true);
+    }
+  }, [isActive, loadShoppingList]);
 
   const saveShoppingList = async (newList) => {
     try {

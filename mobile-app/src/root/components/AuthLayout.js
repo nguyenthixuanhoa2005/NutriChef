@@ -1,6 +1,5 @@
 import React from 'react';
 import {
-  Image,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -13,8 +12,8 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import { COLORS, THEME } from '../theme';
 import { NoticeModal } from './AppModal';
-
-const BRAND_LOGO = require('../../../assets/splash-icon.png');
+import { BrandLogo } from './BrandLogo';
+import { SafeTopView } from './SafeTopView';
 
 /**
  * Shared layout shell for authentication screens (Login & Register).
@@ -39,7 +38,7 @@ export function AuthLayout({
         onClose={onCloseNotice}
       />
 
-      <SafeAreaView style={styles.topSafe} edges={['top']}>
+      <SafeTopView backgroundColor={COLORS.primarySoft} style={styles.topSafe}>
         <View style={styles.topOverlay}>
           {typeof onClose === 'function' ? (
             <Pressable onPress={onClose} style={styles.closeBtn} hitSlop={12}>
@@ -48,12 +47,12 @@ export function AuthLayout({
           ) : null}
 
           <View style={styles.logoWrap}>
-            <Image source={BRAND_LOGO} style={styles.logoImage} resizeMode="contain" />
+            <BrandLogo size={60} style={styles.logoImage} />
             <Text style={styles.logoText}>NutriChef</Text>
             {subtitle ? <Text style={styles.logoSubtitle}>{subtitle}</Text> : null}
           </View>
         </View>
-      </SafeAreaView>
+      </SafeTopView>
 
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}

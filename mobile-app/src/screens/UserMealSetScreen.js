@@ -50,15 +50,9 @@ const CALORIE_STEP = 50;
 let cachedMealScreenState = null;
 
 const getDishCountForMealTime = (mealTime) => {
-  if (mealTime === 'breakfast') {
-    return 2 + Math.floor(Math.random() * 2); // 2-3 mon
-  }
-
-  if (mealTime === 'lunch') {
-    return 3 + Math.floor(Math.random() * 3); // 3-5 mon
-  }
-
-  return 5; // Dinner is always 5 dishes.
+  if (mealTime === 'breakfast') return 2;
+  if (mealTime === 'lunch') return 4;
+  return 5;
 };
 
 const resolveRecipeImage = (imageUrl) => {
@@ -162,117 +156,49 @@ const findBestCombo = (entries, pickCount, targetTotalCalories) => {
   return bestEntries;
 };
 
+const getSlotLabel = (type) => {
+  switch (type) {
+    case 'MAIN_DISH': return 'Món chính';
+    case 'SIDE_DISH': return 'Món phụ';
+    case 'DESSERT': return 'Tráng miệng';
+    default: return 'Món khác';
+  }
+};
+
 const buildMealItems = ({ recipes, targetCalories, mealTime, mealGoal }) => {
   const uniqueRecipes = dedupeRecipes(recipes);
-  if (uniqueRecipes.length === 0) {
-    return [];
-  }
+  if (uniqueRecipes.length === 0) return [];
 
   const pickCount = getDishCountForMealTime(mealTime);
   const targetTotal = Math.max(0, Number(targetCalories) || 0);
-  const perDishCalories = Math.max(60, Math.round(targetTotal / pickCount));
 
-  // Define templates based on Goal and MealTime
-  const MEAL_STRUCTURES = {
-    breakfast: {
-      lose: ['DESSERT', 'OTHER', 'SIDE_DISH'],
-      maintain: ['SIDE_DISH', 'DESSERT', 'OTHER'],
-      gain: ['SIDE_DISH', 'MAIN_DISH', 'OTHER'],
-    },
-    lunch: {
-      lose: ['SIDE_DISH', 'DESSERT', 'OTHER', 'MAIN_DISH', 'SIDE_DISH'],
-      maintain: ['MAIN_DISH', 'DESSERT', 'SIDE_DISH', 'OTHER', 'MAIN_DISH'],
-      gain: ['MAIN_DISH', 'SIDE_DISH', 'OTHER', 'MAIN_DISH', 'SIDE_DISH'],
-    },
-    dinner: {
-      lose: ['SIDE_DISH', 'OTHER', 'DESSERT', 'SIDE_DISH', 'OTHER'],
-      maintain: ['MAIN_DISH', 'SIDE_DISH', 'OTHER', 'DESSERT', 'SIDE_DISH'],
-      gain: ['MAIN_DISH', 'MAIN_DISH', 'SIDE_DISH', 'OTHER', 'DESSERT'],
-    },
-  };
+  // Build calorie entries for findBestCombo — treat missing calories as per-dish average
+  const perDishAvg = Math.max(60, Math.round(targetTotal / pickCount));
+  const entries = uniqueRecipes.map((r) => ({
+    recipe: r,
+    calories: toDbCalories(r.total_calories) || perDishAvg,
+  }));
 
-  const currentTemplate = MEAL_STRUCTURES[mealTime]?.[mealGoal] || ['MAIN_DISH', 'SIDE_DISH', 'OTHER'];
-  const usedIds = new Set();
-  const picked = [];
+  // findBestCombo finds the combination of pickCount dishes whose total is
+  // closest to targetTotal; fall back to first pickCount recipes if pool is small.
+  const best = entries.length >= pickCount
+    ? findBestCombo(entries, pickCount, targetTotal)
+    : entries.slice(0, pickCount);
 
-  const getBestForCategory = (preferredType, target) => {
-    const getPool = (type) => {
-      if (type === 'OTHER') {
-        return uniqueRecipes.filter(
-          (r) => !['MAIN_DISH', 'SIDE_DISH', 'DESSERT'].includes(r.dish_type) && !usedIds.has(r.recipe_id)
-        );
-      }
-      return uniqueRecipes.filter((r) => r.dish_type === type && !usedIds.has(r.recipe_id));
+  if (!best) return [];
+
+  return best.map((entry, i) => {
+    const macros = buildMacroFromCalories(entry.calories);
+    return {
+      key: `${entry.recipe.recipe_id}-${i}-${Date.now()}`,
+      slotLabel: getSlotLabel(entry.recipe.dish_type),
+      recipe: entry.recipe,
+      calories: entry.calories,
+      protein: macros.protein,
+      carbs: macros.carbs,
+      fat: macros.fat,
     };
-
-    let pool = getPool(preferredType);
-
-    if (pool.length === 0) {
-      const fallbackOrder = {
-        DESSERT: ['SIDE_DISH', 'OTHER'],
-        SIDE_DISH: ['OTHER', 'DESSERT'],
-        OTHER: ['SIDE_DISH', 'DESSERT'],
-        MAIN_DISH: ['SIDE_DISH', 'OTHER'],
-      };
-
-      const fallbacks = fallbackOrder[preferredType] || [];
-      for (const fType of fallbacks) {
-        pool = getPool(fType);
-        if (pool.length > 0) break;
-      }
-    }
-
-    if (pool.length === 0) {
-      pool = uniqueRecipes.filter((r) => !usedIds.has(r.recipe_id));
-    }
-    if (pool.length === 0) pool = uniqueRecipes;
-
-    return [...pool].sort((a, b) => {
-      const diffA = Math.abs((toDbCalories(a.total_calories) || target) - target);
-      const diffB = Math.abs((toDbCalories(b.total_calories) || target) - target);
-      return diffA - diffB;
-    })[0];
-  };
-
-  const getLabel = (type) => {
-    switch (type) {
-      case 'MAIN_DISH': return 'Món chính';
-      case 'SIDE_DISH': return 'Món phụ';
-      case 'DESSERT': return 'Tráng miệng';
-      default: return 'Món khác';
-    }
-  };
-
-  let remainingCalories = targetTotal;
-
-  for (let i = 0; i < pickCount; i += 1) {
-    const dishesLeft = pickCount - i;
-    // Tính mục tiêu calorie cho món hiện tại dựa trên ngân sách còn lại
-    const currentTarget = Math.max(60, Math.round(remainingCalories / dishesLeft));
-    const targetType = currentTemplate[i % currentTemplate.length];
-
-    const recipe = getBestForCategory(targetType, currentTarget);
-    if (recipe) {
-      usedIds.add(recipe.recipe_id);
-      const calories = toDbCalories(recipe.total_calories) || currentTarget;
-      const macros = buildMacroFromCalories(calories);
-      
-      picked.push({
-        key: `${recipe.recipe_id}-${i}-${Date.now()}`,
-        slotLabel: getLabel(recipe.dish_type),
-        recipe,
-        calories,
-        protein: macros.protein,
-        carbs: macros.carbs,
-        fat: macros.fat,
-      });
-
-      // Cập nhật lại ngân sách còn lại sau khi đã chọn xong 1 món
-      remainingCalories -= calories;
-    }
-  }
-
-  return picked;
+  });
 };
 
 const parseIngredientCount = (ingredientsJson) =>
@@ -521,7 +447,7 @@ export default function UserMealSetScreen({
         setRecipePool(recipes);
       } catch (error) {
         if (mounted) {
-          Alert.alert('Lỗi tải dữ liệu', error.message || 'Không thể tải danh sách món ăn.');
+          Alert.alert('Lỗi tải dữ liệu', getFriendlyErrorMessage(error, 'Không thể tải danh sách món ăn.'));
         }
       } finally {
         if (mounted) {

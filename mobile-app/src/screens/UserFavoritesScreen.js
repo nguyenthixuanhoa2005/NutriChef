@@ -169,7 +169,7 @@ export default function UserFavoritesScreen({
       hasLoadedRef.current = true;
     } catch (error) {
       if (!silent) {
-        Alert.alert('Lỗi tải dữ liệu', error.message || 'Không thể tải danh sách yêu thích.');
+        Alert.alert('Lỗi tải dữ liệu', getFriendlyErrorMessage(error, 'Không thể tải danh sách yêu thích.'));
       }
     } finally {
       setLoading(false);

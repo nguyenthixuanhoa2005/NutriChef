@@ -71,7 +71,7 @@ const PlanCard = ({ plan, onSelect, isSelected }) => {
       </View>
 
       <Text style={styles.planPrice}>
-        {new Intl.NumberFormat('vi-VN').format(plan.price)}
+        {new Intl.NumberFormat('vi-VN').format(Number(plan?.price) || 0)}
         <Text style={styles.currency}> VNĐ</Text>
       </Text>
 
@@ -305,7 +305,9 @@ export default function UserUpgradeScreen({
               <Text style={styles.expiryText}>
                 Hạn dùng đến:{' '}
                 <Text style={styles.expiryDate}>
-                  {new Date(user.premium.expiryDate).toLocaleDateString('vi-VN')}
+                  {user.premium.expiryDate
+                    ? new Date(user.premium.expiryDate).toLocaleDateString('vi-VN')
+                    : 'Không giới hạn'}
                 </Text>
               </Text>
             </View>

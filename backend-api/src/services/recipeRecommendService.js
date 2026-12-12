@@ -1,34 +1,85 @@
 // src/services/recipeRecommendService.js
-// Đây là service gợi ý món ăn dựa trên danh sách ID nguyên liệu
-// Sử dụng prisma.$queryRaw an toàn với parameterized query để giữ đúng logic đếm khớp & sắp xếp
+// Recommendation system: ingredient matching + personalization từ user_preference + rating boost
 
 const { normalizePrismaResult } = require('../config/db');
 
 const normalizeIngredientIds = (ingredientIds) => {
-    if (!Array.isArray(ingredientIds) || ingredientIds.length === 0) {
-        return null;
-    }
-
+    if (!Array.isArray(ingredientIds) || ingredientIds.length === 0) return null;
     const normalized = ingredientIds
         .map((id) => Number(id))
         .filter((id) => Number.isInteger(id) && id > 0);
-
-    if (normalized.length === 0) {
-        return null;
-    }
-
+    if (normalized.length === 0) return null;
     return [...new Set(normalized)];
 };
 
-const recommendRecipesByIngredientIds = async (prismaClient, ingredientIds) => {
-    const normalizedIngredientIds = normalizeIngredientIds(ingredientIds);
+// Tách chuỗi CSV thành mảng lowercase đã trim
+const splitCsv = (str) =>
+    String(str || '')
+        .split(',')
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean);
 
+// Tính score tổng hợp cho mỗi recipe sau khi có match_count và match_ratio
+const computeScore = (recipe, preference) => {
+    const matchCount  = Number(recipe.match_count)  || 0;
+    const matchRatio  = Number(recipe.match_ratio)  || 0;
+    const avgRating   = Number(recipe.avg_rating)   || 0;
+    const calories    = Number(recipe.total_calories) || 0;
+
+    // Base score: 60% match_ratio + 30% match_count (chuẩn hóa về 0-1 với tối đa 10 nguyên liệu) + 10% rating
+    let score = matchRatio * 0.6
+        + Math.min(matchCount / 10, 1) * 0.3
+        + (avgRating / 5) * 0.1;
+
+    if (!preference) return score;
+
+    const goal = String(preference.current_goal || '').toUpperCase();
+
+    // Bonus nhỏ khi calorie phù hợp mục tiêu
+    if (goal === 'LOSE_WEIGHT' && calories > 0 && calories < 400) score += 0.05;
+    if (goal === 'GAIN_WEIGHT' && calories > 600) score += 0.05;
+    if (goal === 'MAINTAIN' && calories >= 400 && calories <= 700) score += 0.03;
+
+    return score;
+};
+
+const recommendRecipesByIngredientIds = async (prismaClient, ingredientIds, userId = null) => {
+    const normalizedIngredientIds = normalizeIngredientIds(ingredientIds);
     if (!normalizedIngredientIds) {
         const error = new Error('Danh sách nguyên liệu không hợp lệ');
         error.statusCode = 400;
         throw error;
     }
 
+    // 1. Lấy preference nếu có userId
+    let preference = null;
+    if (userId) {
+        preference = await prismaClient.user_preference.findUnique({
+            where: { user_id: Number(userId) },
+        });
+    }
+
+    // 2. Lấy danh sách recipe_id user đã thấy gần đây (tránh lặp)
+    let seenRecipeIds = new Set();
+    if (userId) {
+        const recentLogs = await prismaClient.recommendation_log.findMany({
+            where: { user_id: Number(userId) },
+            orderBy: { created_at: 'desc' },
+            take: 5,
+            select: { result: true },
+        });
+        for (const log of recentLogs) {
+            const result = log.result;
+            if (Array.isArray(result)) {
+                result.forEach((r) => {
+                    const id = Number(r?.recipe_id);
+                    if (id > 0) seenRecipeIds.add(id);
+                });
+            }
+        }
+    }
+
+    // 3. Query: ingredient match + avg rating trong 1 lần
     const rows = await prismaClient.$queryRaw`
         SELECT
             r.recipe_id,
@@ -42,30 +93,86 @@ const recommendRecipesByIngredientIds = async (prismaClient, ingredientIds) => {
             r.cooking_time,
             r.difficulty,
             r.status,
-            COUNT(DISTINCT rim.ingredient_id)::int AS match_count,
-            ARRAY_AGG(DISTINCT i.name) FILTER (WHERE i.ingredient_id = ANY(${normalizedIngredientIds}::int[])) AS matched_ingredient_names
+            COUNT(DISTINCT CASE
+                WHEN rim.ingredient_id = ANY(${normalizedIngredientIds}::int[]) THEN rim.ingredient_id
+            END)::int AS match_count,
+            COUNT(DISTINCT rim.ingredient_id)::int AS total_ingredients,
+            ROUND(
+                COUNT(DISTINCT CASE
+                    WHEN rim.ingredient_id = ANY(${normalizedIngredientIds}::int[]) THEN rim.ingredient_id
+                END)::numeric
+                / NULLIF(COUNT(DISTINCT rim.ingredient_id), 0),
+                4
+            ) AS match_ratio,
+            COALESCE(ROUND(AVG(rat.score)::numeric, 2), 0) AS avg_rating,
+            COUNT(rat.rating_id)::int AS rating_count,
+            ARRAY_AGG(DISTINCT i.name)
+                FILTER (WHERE rim.ingredient_id = ANY(${normalizedIngredientIds}::int[]))
+                AS matched_ingredient_names
         FROM recipe r
         INNER JOIN recipe_ingredient_map rim ON r.recipe_id = rim.recipe_id
         INNER JOIN ingredient i ON i.ingredient_id = rim.ingredient_id
-        WHERE rim.ingredient_id = ANY(${normalizedIngredientIds}::int[])
-          AND r.status = 'APPROVED'
+        LEFT JOIN rating rat ON rat.recipe_id = r.recipe_id
+        WHERE r.status = 'APPROVED'
+          AND r.recipe_id IN (
+              SELECT recipe_id FROM recipe_ingredient_map
+              WHERE ingredient_id = ANY(${normalizedIngredientIds}::int[])
+          )
         GROUP BY
-            r.recipe_id,
-            r.title,
-            r.description,
-            r.ingredients_json,
-            r.steps_json,
-            r.dish_type,
-            r.image_url,
-            r.total_calories,
-            r.cooking_time,
-            r.difficulty,
-            r.status
-        ORDER BY match_count DESC, r.recipe_id DESC
-        LIMIT 20
+            r.recipe_id, r.title, r.description, r.ingredients_json, r.steps_json,
+            r.dish_type, r.image_url, r.total_calories, r.cooking_time, r.difficulty, r.status
+        LIMIT 60
     `;
 
-    return normalizePrismaResult(rows);
+    let results = normalizePrismaResult(rows);
+
+    // 4. Filter cứng: loại nguyên liệu dị ứng / không thích
+    if (preference) {
+        const blocked = [
+            ...splitCsv(preference.allergy),
+            ...splitCsv(preference.dislike_ingredient),
+        ];
+
+        if (blocked.length > 0) {
+            results = results.filter((recipe) => {
+                const ings = Array.isArray(recipe.ingredients_json)
+                    ? recipe.ingredients_json
+                    : [];
+                return !ings.some((ing) => {
+                    const ingName = String(ing?.name || '').toLowerCase();
+                    return blocked.some((b) => ingName.includes(b));
+                });
+            });
+        }
+    }
+
+    // 5. Loại công thức user đã thấy gần đây (nếu còn đủ kết quả)
+    const filtered = seenRecipeIds.size > 0
+        ? results.filter((r) => !seenRecipeIds.has(Number(r.recipe_id)))
+        : results;
+    // Nếu sau khi lọc còn ít hơn 3 món thì giữ nguyên (không lọc seen)
+    const finalPool = filtered.length >= 3 ? filtered : results;
+
+    // 6. Tính score và sắp xếp
+    finalPool.forEach((recipe) => {
+        recipe._score = computeScore(recipe, preference);
+    });
+    finalPool.sort((a, b) => b._score - a._score);
+
+    // 7. Lấy top 20 và gắn match_label để frontend hiển thị badge
+    const top20 = finalPool.slice(0, 20).map((recipe) => {
+        const { _score, ...rest } = recipe;
+        const ratio = Number(rest.match_ratio) || 0;
+        const matchPct = Math.round(ratio * 100);
+        return {
+            ...rest,
+            match_percent: matchPct,
+            is_perfect_match: ratio >= 1,
+            is_personalized: Boolean(preference),
+        };
+    });
+
+    return top20;
 };
 
 module.exports = {

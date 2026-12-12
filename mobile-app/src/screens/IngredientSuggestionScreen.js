@@ -317,6 +317,7 @@ export default function IngredientSuggestionScreen({
   const [ingredients, setIngredients] = useState(() => cachedSuggestionState?.ingredients || []);
   const [suggestions, setSuggestions] = useState(() => cachedSuggestionState?.suggestions || []);
   const [selectedRecipe, setSelectedRecipe] = useState(null);
+  const [isPersonalized, setIsPersonalized] = useState(() => cachedSuggestionState?.isPersonalized || false);
   const [catalogLoading, setCatalogLoading] = useState(true);
   const [ingredientCatalog, setIngredientCatalog] = useState([]);
   const [detectFeedback, setDetectFeedback] = useState('');
@@ -342,6 +343,7 @@ export default function IngredientSuggestionScreen({
       suggestionIndex,
       expandedRecipeId,
       localIngredientStatus,
+      isPersonalized,
     };
   }, [
     step,
@@ -353,6 +355,7 @@ export default function IngredientSuggestionScreen({
     suggestionIndex,
     expandedRecipeId,
     localIngredientStatus,
+    isPersonalized,
   ]);
 
   const loadPrepStatus = useCallback(async () => {
@@ -426,7 +429,7 @@ export default function IngredientSuggestionScreen({
         setIngredientCatalog(Array.isArray(data?.ingredients) ? data.ingredients : []);
       } catch (error) {
         if (!cancelled && isActive) {
-          Alert.alert('Lỗi tải dữ liệu', error.message || 'Không tải được danh sách nguyên liệu.');
+          Alert.alert('Lỗi tải dữ liệu', getFriendlyErrorMessage(error, 'Không tải được danh sách nguyên liệu.'));
         }
       } finally {
         if (!cancelled) {
@@ -491,7 +494,7 @@ export default function IngredientSuggestionScreen({
       setSelectedRecipeFavorite(Boolean(response?.isFavorite));
       Alert.alert('Yêu thích', response?.isFavorite ? 'Đã thêm công thức vào mục yêu thích.' : 'Đã bỏ công thức khỏi mục yêu thích.');
     } catch (error) {
-      Alert.alert('Lỗi yêu thích', error.message || 'Không thể cập nhật yêu thích.');
+      Alert.alert('Lỗi yêu thích', getFriendlyErrorMessage(error, 'Không thể cập nhật yêu thích.'));
     } finally {
       setFavoritePending(false);
     }
@@ -826,19 +829,43 @@ export default function IngredientSuggestionScreen({
       setLoading(true);
       setIngredients(cleaned);
 
-      const data = await request('/api/recipes/recommend', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ ingredient_ids: ingredientIds }),
-      });
+      const requestBody = { ingredient_ids: ingredientIds };
+
+      // Ưu tiên gửi kèm token để backend personalize theo user_preference;
+      // guest thì gọi public như cũ.
+      let data;
+      if (!isGuest) {
+        try {
+          data = await authRequest('/api/recipes/recommend', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(requestBody),
+          });
+        } catch (authError) {
+          if (authError?.status === 401) {
+            data = await request('/api/recipes/recommend', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(requestBody),
+            });
+          } else {
+            throw authError;
+          }
+        }
+      } else {
+        data = await request('/api/recipes/recommend', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(requestBody),
+        });
+      }
 
       const recipes = Array.isArray(data?.recipes) ? data.recipes : [];
       setSuggestions(recipes);
       setSuggestionIndex(0);
+      setIsPersonalized(Boolean(data?.is_personalized));
       setStep(3);
-      
+
       // Tăng số lượt dùng sau khi gợi ý thành công
       await onSuggestSuccess?.();
     } catch (error) {
@@ -1098,11 +1125,29 @@ export default function IngredientSuggestionScreen({
         </Pressable>
         
         <View style={styles.recipeDetailHeader}>
-          <Pressable 
+          <Pressable
             style={{ flex: 1 }}
             onPress={() => onOpenRecipeDetail?.(currentRecipe.recipe_id)}
           >
             <Text style={styles.recipeDetailTitle}>{currentRecipe.title}</Text>
+            <View style={styles.matchBadgeRow}>
+              {currentRecipe.is_perfect_match ? (
+                <View style={[styles.matchBadge, styles.matchBadgePerfect]}>
+                  <Ionicons name="checkmark-circle" size={12} color={COLORS.white} />
+                  <Text style={styles.matchBadgeText}>Đủ nguyên liệu</Text>
+                </View>
+              ) : currentRecipe.match_percent > 0 ? (
+                <View style={[styles.matchBadge, currentRecipe.match_percent >= 70 ? styles.matchBadgeHigh : styles.matchBadgeMed]}>
+                  <Text style={styles.matchBadgeText}>Khớp {currentRecipe.match_percent}%</Text>
+                </View>
+              ) : null}
+              {currentRecipe.avg_rating > 0 ? (
+                <View style={styles.ratingBadge}>
+                  <Ionicons name="star" size={11} color={COLORS.warning} />
+                  <Text style={styles.ratingBadgeText}>{Number(currentRecipe.avg_rating).toFixed(1)}</Text>
+                </View>
+              ) : null}
+            </View>
           </Pressable>
           <Pressable 
             onPress={() => onOpenRecipeDetail?.(currentRecipe.recipe_id)}
@@ -1153,11 +1198,19 @@ export default function IngredientSuggestionScreen({
 
   const renderStepThreeContent = () => (
     <View style={styles.card}>
-      <Text style={styles.cardTitle}>Kết quả gợi ý công thức</Text>
+      <View style={styles.resultHeaderRow}>
+        <Text style={styles.cardTitle}>Kết quả gợi ý công thức</Text>
+        {isPersonalized && (
+          <View style={styles.personalizedBadge}>
+            <Ionicons name="sparkles" size={12} color={COLORS.brandAccent} />
+            <Text style={styles.personalizedBadgeText}>Riêng cho bạn</Text>
+          </View>
+        )}
+      </View>
       <Text style={styles.descriptionText}>
-        {suggestions.length > 0 
-          ? `Tìm thấy ${suggestions.length} món ăn. Đang hiển thị món phù hợp nhất.`
-          : 'Công thức đã được sự kiểm duyệt từ các chuyên gia'}
+        {suggestions.length > 0
+          ? `Tìm thấy ${suggestions.length} món ăn phù hợp với nguyên liệu của bạn.`
+          : 'Công thức đã được kiểm duyệt từ các chuyên gia'}
       </Text>
 
       <View style={styles.summaryBox}>
@@ -1848,5 +1901,72 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     borderWidth: 1,
     borderColor: COLORS.border,
+  },
+  resultHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 4,
+  },
+  personalizedBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 999,
+    backgroundColor: COLORS.primarySoft,
+    borderWidth: 1,
+    borderColor: COLORS.primaryTint,
+  },
+  personalizedBadgeText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: COLORS.brandAccent,
+  },
+  matchBadgeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 4,
+    flexWrap: 'wrap',
+  },
+  matchBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  matchBadgePerfect: {
+    backgroundColor: COLORS.successStrong,
+  },
+  matchBadgeHigh: {
+    backgroundColor: COLORS.brandAccent,
+  },
+  matchBadgeMed: {
+    backgroundColor: COLORS.warningDark,
+  },
+  matchBadgeText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: COLORS.white,
+  },
+  ratingBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 999,
+    backgroundColor: COLORS.surfaceAlt,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  ratingBadgeText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: COLORS.text,
   },
 });

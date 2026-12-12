@@ -3,7 +3,7 @@
 const express = require('express');
 const router = express.Router();
 const asyncHandler = require('../errors/asyncHandler');
-const { authenticateAccessToken } = require('../middlewares/auth');
+const { authenticateAccessToken, optionalAuthenticateAccessToken } = require('../middlewares/auth');
 const { upload } = require('../middlewares/upload');
 const {
     recommendRecipesByIngredientIds,
@@ -38,7 +38,7 @@ router.get('/:id/ratings', getRatings);
 router.get('/:id/favorite-status', authenticateAccessToken, getFavoriteStatus);
 
 // Auth required
-router.post('/recommend', createRecipeRecommendHandler(prisma, recommendRecipesByIngredientIds));
+router.post('/recommend', optionalAuthenticateAccessToken, createRecipeRecommendHandler(prisma, recommendRecipesByIngredientIds));
 router.post('/submissions', authenticateAccessToken, upload.single('image'), submitRecipe);
 router.post('/:id/ratings', authenticateAccessToken, submitRating);
 router.post('/:id/favorite', authenticateAccessToken, addFavorite);

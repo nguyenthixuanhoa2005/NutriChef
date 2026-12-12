@@ -15,8 +15,11 @@ import {
 } from '../root';
 
 const AchievementItem = ({ item, onEquip, isEquipped }) => {
-  const progressPercent = Math.min(100, (item.progress / item.criteria_value) * 100);
-  const isCompleted = item.is_completed;
+  const criteriaValue = Number(item?.criteria_value) || 0;
+  const progressValue = Number(item?.progress) || 0;
+  const progressPercent =
+    criteriaValue > 0 ? Math.min(100, Math.max(0, (progressValue / criteriaValue) * 100)) : 0;
+  const isCompleted = Boolean(item?.is_completed);
 
   return (
     <AppCard variant={isCompleted ? 'warning' : 'default'} style={styles.card}>
@@ -151,7 +154,7 @@ export default function AchievementScreen({
         ) : (
           <FlatList
             data={achievements}
-            keyExtractor={(item) => item.achievement_id.toString()}
+            keyExtractor={(item, index) => String(item?.achievement_id ?? index)}
             renderItem={({ item }) => (
               <AchievementItem
                 item={item}

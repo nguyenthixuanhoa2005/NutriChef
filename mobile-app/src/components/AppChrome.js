@@ -77,15 +77,15 @@ export function AppHeader({
                 <Text style={[styles.upgradeText, styles.adminText]}>Quản trị viên</Text>
               </View>
             ) : (
-              <Pressable style={styles.upgradeBadge} onPress={onUpgradePress}>
+              <Pressable style={styles.upgradeBadge} onPress={onUpgradePress} hitSlop={8}>
                 <MaterialCommunityIcons name="crown" size={16} color={COLORS.warning} />
-                <Text style={styles.upgradeText}>
+                <Text style={styles.upgradeText} numberOfLines={1}>
                   {isPremiumActive ? premiumData.planName : 'Nâng cấp Premium'}
                 </Text>
               </Pressable>
             )}
 
-            <Pressable style={styles.avatarBubble} onPress={onAccountPress}>
+            <Pressable style={styles.avatarBubble} onPress={onAccountPress} hitSlop={8}>
               <Feather name="user" size={18} color={COLORS.white} />
             </Pressable>
           </View>

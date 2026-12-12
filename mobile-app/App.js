@@ -1034,6 +1034,7 @@ const styles = StyleSheet.create({
     ...StyleSheet.absoluteFillObject,
     backgroundColor: COLORS.background,
     zIndex: 5,
+    elevation: 5,
   },
   fullscreenOverlay: {
     position: 'absolute',

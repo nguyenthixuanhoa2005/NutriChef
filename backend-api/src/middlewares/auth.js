@@ -159,6 +159,45 @@ const authenticateAccessToken = async (req, res, next) => {
     }
 };
 
+// Giống authenticateAccessToken nhưng không reject — dùng cho endpoint vừa public vừa personalized
+const optionalAuthenticateAccessToken = async (req, res, next) => {
+    try {
+        const token = getBearerToken(req);
+        if (!token) {
+            req.authUser = null;
+            return next();
+        }
+
+        let payload;
+        try {
+            payload = jwt.verify(token, ACCESS_TOKEN_SECRET);
+        } catch {
+            req.authUser = null;
+            return next();
+        }
+
+        const userId = Number(payload.sub);
+        const user = Number.isInteger(userId) && userId > 0
+            ? await prisma.app_user.findUnique({
+                  where: { user_id: userId },
+                  select: {
+                      user_id: true,
+                      email: true,
+                      full_name: true,
+                      status: true,
+                      deleted_at: true,
+                  },
+              })
+            : null;
+
+        req.authUser = (user && user.status === 'ACTIVE' && !user.deleted_at) ? user : null;
+        next();
+    } catch {
+        req.authUser = null;
+        next();
+    }
+};
+
 /**
  * Helper kiểm tra quyền ADMIN. Trả về true nếu hợp lệ, false nếu đã gửi 403.
  * Dùng trong controllers: if (!(await ensureAdminRole(req, res))) return;
@@ -191,5 +230,6 @@ module.exports = {
     issueTokenPair,
     verifyPassword,
     authenticateAccessToken,
+    optionalAuthenticateAccessToken,
     ensureAdminRole,
 };

@@ -514,8 +514,42 @@ export default function RecipeDetailScreen({
     [completedSteps, steps]
   );
 
+  const scrollToSection = useCallback((sectionKey) => {
+    setActiveAnchorTab(sectionKey);
+    if (sectionKey === 'overview') {
+      scrollViewRef.current?.scrollTo({ y: 0, animated: true });
+      return;
+    }
+
+    const sectionY = sectionOffsetsRef.current[sectionKey];
+    if (typeof sectionY === 'number' && sectionY >= 0) {
+      const targetY = (sheetTopRef.current || 0) + sectionY - 12;
+      scrollViewRef.current?.scrollTo({ y: Math.max(0, targetY), animated: true });
+    }
+  }, []);
+
   const startCooking = useCallback(
     (initialIndex = 0) => {
+      if (steps.length === 0) {
+        Alert.alert('Chưa có bước nấu', 'Công thức này chưa cập nhật các bước thực hiện.');
+        return;
+      }
+
+      if (ingredients.length > 0 && !allIngredientsReady) {
+        const missingCount = ingredients.length - readyIngredientsCount;
+        Alert.alert(
+          'Chưa đủ nguyên liệu',
+          `Bạn mới tích ${readyIngredientsCount}/${ingredients.length} nguyên liệu (còn thiếu ${missingCount}). Vui lòng tích đủ nguyên liệu bên dưới trước khi bắt đầu nấu nhé!`,
+          [
+            {
+              text: 'Kiểm tra nguyên liệu',
+              onPress: () => scrollToSection('ingredients'),
+            },
+          ]
+        );
+        return;
+      }
+
       const totalTime = (Number(recipe?.cooking_time) || 30) * 60;
       const safeIndex =
         steps.length > 0 ? Math.max(0, Math.min(initialIndex, steps.length - 1)) : 0;
@@ -533,7 +567,14 @@ export default function RecipeDetailScreen({
         });
       }
     },
-    [recipe?.cooking_time, steps.length]
+    [
+      allIngredientsReady,
+      ingredients.length,
+      readyIngredientsCount,
+      recipe?.cooking_time,
+      scrollToSection,
+      steps.length,
+    ]
   );
 
   useEffect(() => {
@@ -902,20 +943,6 @@ export default function RecipeDetailScreen({
     });
   };
 
-  const scrollToSection = (sectionKey) => {
-    setActiveAnchorTab(sectionKey);
-    if (sectionKey === 'overview') {
-      scrollViewRef.current?.scrollTo({ y: 0, animated: true });
-      return;
-    }
-
-    const sectionY = sectionOffsetsRef.current[sectionKey];
-    if (typeof sectionY === 'number' && sectionY >= 0) {
-      const targetY = (sheetTopRef.current || 0) + sectionY - 12;
-      scrollViewRef.current?.scrollTo({ y: Math.max(0, targetY), animated: true });
-    }
-  };
-
   if (loading) {
     return (
       <ScreenShell
@@ -1123,7 +1150,9 @@ export default function RecipeDetailScreen({
                 <View style={styles.primaryCookCtaTexts}>
                   <Text style={styles.primaryCookCtaTitle}>Bắt đầu chế độ nấu từng bước</Text>
                   <Text style={styles.primaryCookCtaSub}>
-                    {steps.length} bước hướng dẫn · Hẹn giờ & nhạc nền thư giãn
+                    {ingredients.length > 0 && !allIngredientsReady
+                      ? `Cần tích đủ nguyên liệu (${readyIngredientsCount}/${ingredients.length}) để bắt đầu`
+                      : `${steps.length} bước hướng dẫn · Hẹn giờ & nhạc nền thư giãn`}
                   </Text>
                 </View>
                 <Feather name="chevron-right" size={20} color={COLORS.white} />
@@ -1494,7 +1523,12 @@ export default function RecipeDetailScreen({
                 {recipe.title}
               </Text>
               <Text style={styles.stickyBottomMeta}>
-                {Number(recipe.cooking_time) || 0} phút · {steps.length} bước thực hiện
+                {Number(recipe.cooking_time) || 0} phút · {steps.length} bước
+                {ingredients.length > 0
+                  ? allIngredientsReady
+                    ? ' · Đủ nguyên liệu'
+                    : ` · Tích ${readyIngredientsCount}/${ingredients.length} NL`
+                  : ''}
               </Text>
             </View>
 

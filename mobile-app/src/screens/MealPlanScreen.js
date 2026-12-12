@@ -21,6 +21,7 @@ import {
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
   UIManager.setLayoutAnimationEnabledExperimental(true);
 }
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 import { authRequest, request } from '../services/client';
 import { COLORS, FONT_BOLD, FONT_MEDIUM, FONT_REGULAR, ScreenShell } from '../root';
@@ -32,7 +33,54 @@ import {
   sendTestMealReminder,
   syncWeekReminders,
 } from '../utils/mealReminderNotifications';
-import { addIngredientsToShoppingList } from '../utils/shoppingListStorage';
+import { addIngredientsToShoppingList, loadShoppingItems } from '../utils/shoppingListStorage';
+
+const getPrepListKey = (userId) => `nutrichef_prep_status_${userId || 'guest'}`;
+
+const parseIngredientJson = (raw) => {
+  if (!raw) return [];
+  if (Array.isArray(raw)) return raw;
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
+
+const getRecipePrepProgress = (recipe, planDate, shoppingList = [], prepStatus = {}) => {
+  if (!recipe?.recipe_id) return null;
+  const ingredients = parseIngredientJson(recipe.ingredients_json);
+  if (ingredients.length === 0) return null;
+
+  const recipePrepMap = prepStatus[String(recipe.recipe_id)] || {};
+  let readyCount = 0;
+  let inCartCount = 0;
+
+  ingredients.forEach((ing) => {
+    const name = String(ing?.name || '').trim();
+    if (!name) return;
+    const lower = name.toLowerCase();
+    const cartMatches = shoppingList.filter(
+      (it) =>
+        (!it.targetDate || it.targetDate === planDate) &&
+        (it.recipeId == null || Number(it.recipeId) === Number(recipe.recipe_id)) &&
+        String(it.name || '').trim().toLowerCase() === lower
+    );
+    const inCart = cartMatches.length > 0;
+    const isBought = cartMatches.some((it) => Boolean(it.checked));
+    const isReady = Boolean(recipePrepMap[name] || isBought);
+    if (inCart) inCartCount += 1;
+    if (isReady) readyCount += 1;
+  });
+
+  return {
+    readyCount,
+    totalCount: ingredients.length,
+    allReady: readyCount === ingredients.length,
+    inCartCount,
+  };
+};
 
 // ─── constants ───────────────────────────────────────────────────────────────
 
@@ -279,7 +327,15 @@ function WeekStrip({ weekDates, selectedDate, plans, onSelectDate }) {
   );
 }
 
-function SlotItem({ item, planDate, onRemove, onToggleCooked, onOpenDetail }) {
+function SlotItem({
+  item,
+  planDate,
+  shoppingList,
+  prepStatus,
+  onRemove,
+  onToggleCooked,
+  onOpenDetail,
+}) {
   const isSet = Boolean(item.meal_set_id);
   const title = isSet ? item.meal_set?.name : item.recipe?.title;
   const image = isSet ? item.meal_set?.image_url : item.recipe?.image_url;
@@ -288,6 +344,9 @@ function SlotItem({ item, planDate, onRemove, onToggleCooked, onOpenDetail }) {
   const setRecipes = isSet && Array.isArray(item.meal_set?.recipes)
     ? item.meal_set.recipes.map((sr) => sr.recipe).filter(Boolean)
     : [];
+  const recipeProgress = !isSet && item.recipe
+    ? getRecipePrepProgress(item.recipe, planDate, shoppingList, prepStatus)
+    : null;
 
   return (
     <View style={ss.slotItemWrap}>
@@ -321,8 +380,41 @@ function SlotItem({ item, planDate, onRemove, onToggleCooked, onOpenDetail }) {
             {!isSet && item.note ? (
               <Text style={ss.slotItemSetTag} numberOfLines={1}>Mâm: {item.note}</Text>
             ) : null}
+            {!cooked && recipeProgress && (recipeProgress.readyCount > 0 || recipeProgress.inCartCount > 0) ? (
+              <View
+                style={[
+                  ss.prepBadge,
+                  recipeProgress.allReady ? ss.prepBadgeReady : ss.prepBadgePartial,
+                ]}
+              >
+                <Text
+                  style={[
+                    ss.prepBadgeText,
+                    recipeProgress.allReady ? ss.prepBadgeTextReady : ss.prepBadgeTextPartial,
+                  ]}
+                >
+                  {recipeProgress.allReady
+                    ? `✓ Đủ NL (${recipeProgress.readyCount}/${recipeProgress.totalCount})`
+                    : `NL ${recipeProgress.readyCount}/${recipeProgress.totalCount}`}
+                </Text>
+              </View>
+            ) : null}
           </View>
         </Pressable>
+        {!cooked && recipeProgress?.allReady && item.recipe?.recipe_id ? (
+          <Pressable
+            onPress={() => onOpenDetail?.(item.recipe.recipe_id, {
+              mealPlanItemId: item.item_id,
+              planDate,
+              autoStartCooking: true,
+            })}
+            hitSlop={6}
+            style={ss.cookNowMiniBtn}
+          >
+            <MaterialCommunityIcons name="fire" size={12} color={COLORS.white} />
+            <Text style={ss.cookNowMiniText}>Nấu</Text>
+          </Pressable>
+        ) : null}
         <Pressable
           onPress={() => onToggleCooked?.(item)}
           hitSlop={6}
@@ -338,17 +430,39 @@ function SlotItem({ item, planDate, onRemove, onToggleCooked, onOpenDetail }) {
       </View>
       {setRecipes.length > 0 ? (
         <View style={ss.setRecipesList}>
-          {setRecipes.map((sr) => (
-            <Pressable
-              key={`sr-${sr.recipe_id}`}
-              style={ss.setRecipeRow}
-              onPress={() => onOpenDetail?.(sr.recipe_id, { planDate })}
-            >
-              <Feather name="corner-down-right" size={12} color={COLORS.primary} />
-              <Text style={ss.setRecipeName} numberOfLines={1}>{sr.title}</Text>
-              <Feather name="chevron-right" size={13} color={COLORS.textMuted} />
-            </Pressable>
-          ))}
+          {setRecipes.map((sr) => {
+            const srProgress = getRecipePrepProgress(sr, planDate, shoppingList, prepStatus);
+            return (
+              <Pressable
+                key={`sr-${sr.recipe_id}`}
+                style={ss.setRecipeRow}
+                onPress={() => onOpenDetail?.(sr.recipe_id, { planDate })}
+              >
+                <Feather name="corner-down-right" size={12} color={COLORS.primary} />
+                <Text style={ss.setRecipeName} numberOfLines={1}>{sr.title}</Text>
+                {!cooked && srProgress && (srProgress.readyCount > 0 || srProgress.inCartCount > 0) ? (
+                  <View
+                    style={[
+                      ss.prepBadge,
+                      srProgress.allReady ? ss.prepBadgeReady : ss.prepBadgePartial,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        ss.prepBadgeText,
+                        srProgress.allReady ? ss.prepBadgeTextReady : ss.prepBadgeTextPartial,
+                      ]}
+                    >
+                      {srProgress.allReady
+                        ? 'Đủ NL'
+                        : `${srProgress.readyCount}/${srProgress.totalCount}`}
+                    </Text>
+                  </View>
+                ) : null}
+                <Feather name="chevron-right" size={13} color={COLORS.textMuted} />
+              </Pressable>
+            );
+          })}
         </View>
       ) : null}
     </View>
@@ -562,6 +676,7 @@ function ReminderModal({ visible, currentTime, onClose, onSave }) {
 export default function MealPlanScreen({
   user,
   isGuest = false,
+  isActive = true,
   refreshTrigger = 0,
   onBack,
   onLoginPress,
@@ -584,6 +699,8 @@ export default function MealPlanScreen({
   const [favMealSets, setFavMealSets] = useState([]);
   const [suggestions, setSuggestions] = useState([]);
   const [loadingSuggestions, setLoadingSuggestions] = useState(false);
+  const [shoppingList, setShoppingList] = useState([]);
+  const [prepStatus, setPrepStatus] = useState({});
 
   const weekDates = Array.from({ length: 7 }, (_, i) => addDays(weekStart, i));
   const weekStartIso = toISODate(weekStart);
@@ -622,6 +739,26 @@ export default function MealPlanScreen({
       setFavRecipes(data?.recipes || []);
     } catch { /* silent */ }
   }, [user]);
+
+  const loadSyncPrepAndShopping = useCallback(async () => {
+    const userId = user?.userId || user?.user_id;
+    try {
+      const [items, savedPrep] = await Promise.all([
+        loadShoppingItems(userId),
+        AsyncStorage.getItem(getPrepListKey(userId)),
+      ]);
+      setShoppingList(items);
+      setPrepStatus(savedPrep ? JSON.parse(savedPrep) : {});
+    } catch {
+      /* silent */
+    }
+  }, [user?.userId, user?.user_id]);
+
+  useEffect(() => {
+    if (isActive) {
+      loadSyncPrepAndShopping();
+    }
+  }, [isActive, refreshTrigger, selectedDate, loadSyncPrepAndShopping]);
 
   useEffect(() => { fetchWeek(weekStart); }, [weekStart, refreshTrigger, fetchWeek]);
   useEffect(() => { fetchFavMealSets(); fetchFavRecipes(); }, [fetchFavMealSets, fetchFavRecipes]);
@@ -869,6 +1006,7 @@ export default function MealPlanScreen({
     try {
       const userId = user?.userId || user?.user_id;
       const { addedCount, skippedCount } = await addIngredientsToShoppingList(userId, entries, selectedDate);
+      loadSyncPrepAndShopping();
       const displayDate = formatDisplayDate(new Date(`${selectedDate}T00:00:00`));
       if (addedCount > 0) {
         Alert.alert(
@@ -1171,6 +1309,8 @@ export default function MealPlanScreen({
                           key={item.item_id}
                           item={item}
                           planDate={selectedDate}
+                          shoppingList={shoppingList}
+                          prepStatus={prepStatus}
                           onRemove={handleRemoveItem}
                           onToggleCooked={handleToggleCooked}
                           onOpenDetail={onOpenRecipeDetail}
@@ -1498,7 +1638,42 @@ const ss = StyleSheet.create({
   slotItemBody: { flex: 1 },
   slotItemTitle: { fontFamily: FONT_MEDIUM, fontSize: 14, color: COLORS.text },
   slotItemTitleCooked: { textDecorationLine: 'line-through', color: COLORS.textMuted },
-  slotItemMetaRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 2 },
+  slotItemMetaRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginTop: 3 },
+  prepBadge: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 999,
+  },
+  prepBadgeReady: {
+    backgroundColor: COLORS.successSoft || '#dcfce7',
+  },
+  prepBadgePartial: {
+    backgroundColor: COLORS.infoSoft || '#e0f2fe',
+  },
+  prepBadgeText: {
+    fontFamily: FONT_BOLD,
+    fontSize: 10.5,
+  },
+  prepBadgeTextReady: {
+    color: COLORS.successDeep || '#166534',
+  },
+  prepBadgeTextPartial: {
+    color: COLORS.infoDark || '#0369a1',
+  },
+  cookNowMiniBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: COLORS.successStrong || COLORS.success,
+  },
+  cookNowMiniText: {
+    fontFamily: FONT_BOLD,
+    fontSize: 11,
+    color: COLORS.white,
+  },
   slotItemCal: { fontFamily: FONT_REGULAR, fontSize: 12, color: COLORS.primaryDark },
   cookedBadge: {
     backgroundColor: COLORS.successSoft || '#dcfce7',

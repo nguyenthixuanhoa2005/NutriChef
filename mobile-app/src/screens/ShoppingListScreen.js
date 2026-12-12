@@ -119,6 +119,8 @@ export default function ShoppingListScreen({
   const [newItemQty, setNewItemQty] = useState('');
   const [newItemUnit, setNewItemUnit] = useState('');
   const [newItemDate, setNewItemDate] = useState(todayIso);
+  const [collapsedGroups, setCollapsedGroups] = useState({});
+  const [readyToCookNotice, setReadyToCookNotice] = useState(null);
 
   const weekDates = useMemo(
     () => Array.from({ length: 7 }, (_, i) => addDaysDate(weekStart, i)),
@@ -330,12 +332,21 @@ export default function ShoppingListScreen({
     setModalVisible(false);
   };
 
+  const toggleGroup = useCallback((groupId) => {
+    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+    setCollapsedGroups((prev) => ({
+      ...prev,
+      [groupId]: !prev[groupId],
+    }));
+  }, []);
+
   const toggleItem = (id) => {
     const targetItem = list.find((item) => item.id === id);
-    const nextChecked = targetItem ? !targetItem.checked : true;
+    if (!targetItem) return;
+    const nextChecked = !targetItem.checked;
 
     const newList = list.map((item) =>
-      item.id === id ? { ...item, checked: !item.checked } : item
+      item.id === id ? { ...item, checked: nextChecked } : item
     );
 
     const sorted = [...newList].sort((a, b) => {
@@ -346,7 +357,7 @@ export default function ShoppingListScreen({
     setList(sorted);
     saveShoppingList(sorted);
 
-    if (targetItem?.recipeId) {
+    if (targetItem.recipeId) {
       syncPrepStatusItems([
         {
           recipeId: targetItem.recipeId,
@@ -354,6 +365,30 @@ export default function ShoppingListScreen({
           checked: nextChecked,
         },
       ]);
+
+      const itemDate = targetItem.targetDate || todayIso;
+      if (nextChecked) {
+        const dishItems = sorted.filter(
+          (it) =>
+            (it.targetDate || todayIso) === itemDate &&
+            it.recipeId != null &&
+            Number(it.recipeId) === Number(targetItem.recipeId)
+        );
+        if (dishItems.length > 0 && dishItems.every((it) => it.checked)) {
+          LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+          setReadyToCookNotice({
+            recipeId: targetItem.recipeId,
+            recipeTitle: targetItem.recipeTitle || 'món này',
+            targetDate: itemDate,
+          });
+        }
+      } else if (
+        readyToCookNotice &&
+        Number(readyToCookNotice.recipeId) === Number(targetItem.recipeId) &&
+        readyToCookNotice.targetDate === itemDate
+      ) {
+        setReadyToCookNotice(null);
+      }
     }
   };
 
@@ -374,21 +409,61 @@ export default function ShoppingListScreen({
   }, [list, selectedDateFilter, todayIso]);
 
   const sections = useMemo(() => {
-    const groups = new Map();
+    const dateGroups = new Map();
     filteredList.forEach((it) => {
       const dateKey = it.targetDate || todayIso;
-      if (!groups.has(dateKey)) groups.set(dateKey, []);
-      groups.get(dateKey).push(it);
+      if (!dateGroups.has(dateKey)) dateGroups.set(dateKey, []);
+      dateGroups.get(dateKey).push(it);
     });
-    return Array.from(groups.entries())
+
+    return Array.from(dateGroups.entries())
       .sort(([a], [b]) => a.localeCompare(b))
-      .map(([dateKey, data]) => {
-        const sortedData = [...data].sort((a, b) => Number(Boolean(a.checked)) - Number(Boolean(b.checked)));
+      .map(([dateKey, items]) => {
+        const dishMap = new Map();
+        items.forEach((it) => {
+          const hasRecipe = it.recipeId != null && it.recipeId !== '';
+          const groupKey = hasRecipe
+            ? `recipe:${it.recipeId}`
+            : `manual:${String(it.recipeTitle || 'Tự thêm').trim().toLowerCase()}`;
+          if (!dishMap.has(groupKey)) {
+            dishMap.set(groupKey, {
+              id: `${dateKey}::${groupKey}`,
+              dateKey,
+              groupKey,
+              recipeId: hasRecipe ? it.recipeId : null,
+              recipeTitle: it.recipeTitle || 'Tự thêm',
+              items: [],
+            });
+          }
+          dishMap.get(groupKey).items.push(it);
+        });
+
+        const dishGroups = Array.from(dishMap.values())
+          .map((group) => {
+            const sortedItems = [...group.items].sort(
+              (a, b) => Number(Boolean(a.checked)) - Number(Boolean(b.checked))
+            );
+            const doneCount = sortedItems.filter((it) => it.checked).length;
+            return {
+              ...group,
+              items: sortedItems,
+              totalCount: sortedItems.length,
+              doneCount,
+              allDone: sortedItems.length > 0 && doneCount === sortedItems.length,
+            };
+          })
+          .sort((a, b) => {
+            if (a.allDone !== b.allDone) return a.allDone ? 1 : -1;
+            if (Boolean(a.recipeId) !== Boolean(b.recipeId)) return a.recipeId ? -1 : 1;
+            return String(a.recipeTitle).localeCompare(String(b.recipeTitle));
+          });
+
         return {
           dateKey,
           title: formatShoppingDateLabel(dateKey, todayIso),
-          doneCount: sortedData.filter((it) => it.checked).length,
-          data: sortedData,
+          doneCount: items.filter((it) => it.checked).length,
+          totalItemsCount: items.length,
+          data: dishGroups,
         };
       });
   }, [filteredList, todayIso]);
@@ -419,53 +494,107 @@ export default function ShoppingListScreen({
     setModalVisible(true);
   };
 
-  const renderItem = ({ item }) => {
-    const hasLinkedRecipe = Boolean(item?.recipeId && typeof onOpenRecipeDetail === 'function');
+  const renderDishGroup = ({ item: group }) => {
+    const isCollapsed = Boolean(collapsedGroups[group.id]);
+    const hasLinkedRecipe = Boolean(group.recipeId && typeof onOpenRecipeDetail === 'function');
+
     return (
       <AppCard
         padded={false}
-        style={[styles.itemCard, item.checked && styles.itemCardChecked]}
+        style={[styles.dishCard, group.allDone && styles.dishCardDone]}
       >
-        <Pressable onPress={() => toggleItem(item.id)} style={styles.checkboxArea} hitSlop={6}>
-          <MaterialCommunityIcons
-            name={item.checked ? 'checkbox-marked' : 'checkbox-blank-outline'}
-            size={24}
-            color={item.checked ? COLORS.success : COLORS.primary}
-          />
-        </Pressable>
+        <Pressable
+          onPress={() => toggleGroup(group.id)}
+          style={styles.dishHeader}
+        >
+          <View style={[styles.dishIconWrap, group.allDone && styles.dishIconWrapDone]}>
+            <MaterialCommunityIcons
+              name={group.recipeId ? 'food-variant' : 'basket-outline'}
+              size={18}
+              color={group.allDone ? COLORS.successDark : COLORS.primaryDark}
+            />
+          </View>
 
-        <Pressable style={styles.itemContent} onPress={() => toggleItem(item.id)}>
-          <Text style={[styles.itemName, item.checked && styles.itemNameChecked]}>
-            {item.name}
-            {item.qty ? ` (${item.qty} ${item.unit || ''})` : ''}
-          </Text>
+          <View style={styles.dishHeaderContent}>
+            <Text style={styles.dishTitle} numberOfLines={1}>
+              {group.recipeTitle}
+            </Text>
+            <Text style={[styles.dishProgress, group.allDone && styles.dishProgressDone]}>
+              {group.allDone
+                ? `✓ Đủ nguyên liệu (${group.totalCount}/${group.totalCount})`
+                : `Đã mua ${group.doneCount}/${group.totalCount} nguyên liệu`}
+            </Text>
+          </View>
 
-          {item.recipeTitle ? (
-            hasLinkedRecipe ? (
+          {hasLinkedRecipe ? (
+            group.allDone ? (
               <Pressable
-                style={styles.recipeLinkRow}
+                style={styles.dishCookBtn}
                 onPress={(e) => {
                   e.stopPropagation();
-                  onOpenRecipeDetail(item.recipeId);
+                  onOpenRecipeDetail(group.recipeId, { autoStartCooking: true });
                 }}
-                hitSlop={4}
+                hitSlop={6}
               >
-                <Text style={styles.itemSourceLink} numberOfLines={1}>
-                  Món: {item.recipeTitle}
-                </Text>
-                <Feather name="chevron-right" size={12} color={COLORS.primaryDark} />
+                <MaterialCommunityIcons name="fire" size={13} color={COLORS.white} />
+                <Text style={styles.dishCookBtnText}>Nấu ngay</Text>
               </Pressable>
             ) : (
-              <Text style={styles.itemSource} numberOfLines={1}>
-                Món: {item.recipeTitle}
-              </Text>
+              <Pressable
+                style={styles.dishViewBtn}
+                onPress={(e) => {
+                  e.stopPropagation();
+                  onOpenRecipeDetail(group.recipeId);
+                }}
+                hitSlop={6}
+              >
+                <Feather name="external-link" size={14} color={COLORS.primaryDark} />
+              </Pressable>
             )
           ) : null}
+
+          <View style={styles.dishChevron}>
+            <Feather
+              name={isCollapsed ? 'chevron-down' : 'chevron-up'}
+              size={18}
+              color={COLORS.textMuted}
+            />
+          </View>
         </Pressable>
 
-        <Pressable onPress={() => removeItem(item.id)} style={styles.removeButton} hitSlop={6}>
-          <Feather name="trash-2" size={18} color={COLORS.danger} />
-        </Pressable>
+        {!isCollapsed ? (
+          <View style={styles.dishItemsWrap}>
+            {group.items.map((ing, idx) => (
+              <View
+                key={ing.id}
+                style={[
+                  styles.dishItemRow,
+                  idx < group.items.length - 1 && styles.dishItemRowBorder,
+                  ing.checked && styles.dishItemRowChecked,
+                ]}
+              >
+                <Pressable onPress={() => toggleItem(ing.id)} style={styles.checkboxArea} hitSlop={6}>
+                  <MaterialCommunityIcons
+                    name={ing.checked ? 'checkbox-marked' : 'checkbox-blank-outline'}
+                    size={22}
+                    color={ing.checked ? COLORS.success : COLORS.primary}
+                  />
+                </Pressable>
+
+                <Pressable style={styles.itemContent} onPress={() => toggleItem(ing.id)}>
+                  <Text style={[styles.itemName, ing.checked && styles.itemNameChecked]}>
+                    {ing.name}
+                    {ing.qty ? ` (${ing.qty} ${ing.unit || ''})` : ''}
+                  </Text>
+                </Pressable>
+
+                <Pressable onPress={() => removeItem(ing.id)} style={styles.removeButton} hitSlop={6}>
+                  <Feather name="trash-2" size={17} color={COLORS.danger} />
+                </Pressable>
+              </View>
+            ))}
+          </View>
+        ) : null}
       </AppCard>
     );
   };
@@ -690,8 +819,8 @@ export default function ShoppingListScreen({
         ) : (
           <SectionList
             sections={sections}
-            renderItem={renderItem}
-            keyExtractor={(item) => item.id}
+            renderItem={renderDishGroup}
+            keyExtractor={(group) => group.id}
             stickySectionHeadersEnabled={false}
             renderSectionHeader={({ section }) => (
               <View style={styles.sectionHeaderRow}>
@@ -700,11 +829,14 @@ export default function ShoppingListScreen({
                   <Text style={styles.sectionHeaderTitle}>{section.title}</Text>
                 </View>
                 <Text style={styles.sectionHeaderCount}>
-                  Đã mua {section.doneCount}/{section.data.length}
+                  Đã mua {section.doneCount}/{section.totalItemsCount}
                 </Text>
               </View>
             )}
-            contentContainerStyle={styles.listContent}
+            contentContainerStyle={[
+              styles.listContent,
+              readyToCookNotice && styles.listContentWithNotice,
+            ]}
           />
         ))}
       </View>
@@ -773,6 +905,46 @@ export default function ShoppingListScreen({
           style={styles.submitBtn}
         />
       </AppModal>
+
+      {readyToCookNotice ? (
+        <View style={styles.readyNoticeBanner}>
+          <View style={styles.readyNoticeTopRow}>
+            <View style={styles.readyNoticeIconWrap}>
+              <MaterialCommunityIcons name="pot-steam" size={20} color={COLORS.white} />
+            </View>
+            <View style={styles.readyNoticeTexts}>
+              <Text style={styles.readyNoticeTitle} numberOfLines={2}>
+                Đã có đủ nguyên liệu nấu món {readyToCookNotice.recipeTitle}!
+              </Text>
+              <Text style={styles.readyNoticeSub}>
+                Mọi nguyên liệu đã sẵn sàng. Vào bếp ngay nhé!
+              </Text>
+            </View>
+            <Pressable
+              onPress={() => setReadyToCookNotice(null)}
+              hitSlop={10}
+              style={styles.readyNoticeClose}
+            >
+              <Feather name="x" size={18} color={COLORS.textMuted} />
+            </Pressable>
+          </View>
+
+          {typeof onOpenRecipeDetail === 'function' ? (
+            <Pressable
+              style={styles.readyNoticeActionBtn}
+              onPress={() => {
+                const targetId = readyToCookNotice.recipeId;
+                setReadyToCookNotice(null);
+                onOpenRecipeDetail(targetId, { autoStartCooking: true });
+              }}
+            >
+              <MaterialCommunityIcons name="fire" size={16} color={COLORS.white} />
+              <Text style={styles.readyNoticeActionText}>Bắt đầu nấu ngay</Text>
+              <Feather name="chevron-right" size={16} color={COLORS.white} />
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
     </ScreenShell>
   );
 }
@@ -836,7 +1008,160 @@ const styles = StyleSheet.create({
   },
   listContent: {
     paddingBottom: 24,
-    gap: 12,
+    gap: 10,
+  },
+  listContentWithNotice: {
+    paddingBottom: 150,
+  },
+  dishCard: {
+    borderRadius: 16,
+    overflow: 'hidden',
+  },
+  dishCardDone: {
+    borderColor: COLORS.successBorder || COLORS.border,
+  },
+  dishHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 13,
+    paddingVertical: 12,
+    gap: 10,
+    backgroundColor: COLORS.surface,
+  },
+  dishIconWrap: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: COLORS.primarySoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dishIconWrapDone: {
+    backgroundColor: COLORS.successSoft || '#DCFCE7',
+  },
+  dishHeaderContent: {
+    flex: 1,
+    gap: 2,
+  },
+  dishTitle: {
+    fontFamily: THEME.fonts.bold,
+    fontWeight: '700',
+    fontSize: 15,
+    color: COLORS.textHeading,
+  },
+  dishProgress: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: COLORS.textMuted,
+  },
+  dishProgressDone: {
+    color: COLORS.successDark || COLORS.success,
+    fontWeight: '700',
+  },
+  dishCookBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: COLORS.success,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+  },
+  dishCookBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: COLORS.white,
+  },
+  dishViewBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 999,
+    backgroundColor: COLORS.primarySoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dishChevron: {
+    paddingLeft: 2,
+  },
+  dishItemsWrap: {
+    borderTopWidth: 1,
+    borderTopColor: COLORS.divider || COLORS.borderSubtle,
+    backgroundColor: COLORS.background,
+    paddingHorizontal: 13,
+  },
+  dishItemRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 10,
+  },
+  dishItemRowBorder: {
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.borderSubtle,
+  },
+  dishItemRowChecked: {
+    opacity: 0.72,
+  },
+  readyNoticeBanner: {
+    position: 'absolute',
+    left: 16,
+    right: 16,
+    bottom: 14,
+    backgroundColor: COLORS.surface,
+    borderRadius: 16,
+    borderWidth: 1.5,
+    borderColor: COLORS.success,
+    padding: 14,
+    gap: 10,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.14,
+    shadowRadius: 14,
+    elevation: 8,
+  },
+  readyNoticeTopRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+  },
+  readyNoticeIconWrap: {
+    width: 36,
+    height: 36,
+    borderRadius: 12,
+    backgroundColor: COLORS.success,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  readyNoticeTexts: {
+    flex: 1,
+    gap: 2,
+  },
+  readyNoticeTitle: {
+    fontFamily: THEME.fonts.bold,
+    fontWeight: '700',
+    fontSize: 14.5,
+    color: COLORS.textHeading,
+  },
+  readyNoticeSub: {
+    fontSize: 12.5,
+    color: COLORS.textSecondary,
+  },
+  readyNoticeClose: {
+    padding: 2,
+  },
+  readyNoticeActionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: COLORS.success,
+    paddingVertical: 10,
+    borderRadius: 12,
+  },
+  readyNoticeActionText: {
+    fontFamily: THEME.fonts.bold,
+    fontWeight: '700',
+    fontSize: 14,
+    color: COLORS.white,
   },
   itemCard: {
     flexDirection: 'row',

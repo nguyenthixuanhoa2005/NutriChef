@@ -886,6 +886,7 @@ export default function App() {
                         <MealPlanScreen
                           user={currentUser}
                           isGuest={!currentUser}
+                          isActive={activeScreen === 'meal-plan' && !showRecipeDetail}
                           refreshTrigger={mealPlanRefreshKey}
                           onBack={() => goBack('home')}
                           onLoginPress={() => navigateTo('login')}

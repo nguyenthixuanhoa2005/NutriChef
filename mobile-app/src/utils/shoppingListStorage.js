@@ -1,6 +1,25 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 export const getShoppingListKey = (userId) => `nutrichef_shopping_list_${userId || 'guest'}`;
+export const getPrepListKey = (userId) => `nutrichef_prep_status_${userId || 'guest'}`;
+
+const shoppingSyncListeners = new Set();
+
+export const subscribeShoppingSync = (listener) => {
+  if (typeof listener !== 'function') return () => {};
+  shoppingSyncListeners.add(listener);
+  return () => {
+    shoppingSyncListeners.delete(listener);
+  };
+};
+
+export const notifyShoppingSync = () => {
+  shoppingSyncListeners.forEach((listener) => {
+    try {
+      listener();
+    } catch (_) {}
+  });
+};
 
 export const getTodayIso = () => {
   const d = new Date();
@@ -78,6 +97,7 @@ export const addIngredientsToShoppingList = async (userId, entries, targetDate =
 
   if (addedCount > 0) {
     await saveShoppingItems(userId, nextList);
+    notifyShoppingSync();
   }
 
   return { addedCount, skippedCount, totalCount: nextList.length };

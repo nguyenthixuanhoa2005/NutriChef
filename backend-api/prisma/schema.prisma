@@ -17,6 +17,12 @@ model app_user {
   create_at             DateTime?               @default(now()) @db.Timestamp(6)
   deleted_at            DateTime?               @db.Timestamp(6)
   equipped_title        String?                 @db.VarChar(100)
+  failed_login_attempts Int?                    @default(0)
+  last_failed_login_at  DateTime?               @db.Timestamp(6)
+  locked_at             DateTime?               @db.Timestamp(6)
+  locked_reason         String?
+  password_updated_at   DateTime?               @default(now()) @db.Timestamp(6)
+  two_factor_enabled    Boolean?                @default(false)
 
   user_roles            user_role[]
   refresh_tokens        refresh_token[]
@@ -33,6 +39,8 @@ model app_user {
   submitted_recipes     recipe_submission[]     @relation("Submitter")
   reviewed_submissions  recipe_submission[]     @relation("Reviewer")
   meal_plans            meal_plan[]
+  login_histories       login_history[]
+  otp_verifications     otp_verification[]
 }
 
 model role {
@@ -314,4 +322,52 @@ model recipe_submission {
   submitter     app_user  @relation("Submitter", fields: [submitter_id], references: [user_id])
   reviewer      app_user? @relation("Reviewer", fields: [reviewed_by], references: [user_id])
   linked_recipe recipe?   @relation(fields: [linked_recipe_id], references: [recipe_id])
+}
+
+model login_history {
+  history_id     Int       @id @default(autoincrement())
+  user_id        Int?
+  email          String?   @db.VarChar(100)
+  ip_address     String?   @db.VarChar(50)
+  device_info    String?   @db.VarChar(150)
+  is_success     Boolean?  @default(false)
+  failure_reason String?   @db.VarChar(255)
+  created_at     DateTime? @default(now()) @db.Timestamp(6)
+
+  app_user app_user? @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+}
+
+model otp_verification {
+  otp_id     Int       @id @default(autoincrement())
+  user_id    Int
+  purpose    String    @db.VarChar(30)
+  code_hash  String    @db.VarChar(255)
+  expires_at DateTime  @db.Timestamp(6)
+  attempts   Int?      @default(0)
+  is_used    Boolean?  @default(false)
+  created_at DateTime? @default(now()) @db.Timestamp(6)
+
+  app_user app_user @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+}
+
+model security_ban {
+  ban_id        Int       @id @default(autoincrement())
+  client_key    String    @unique @db.VarChar(150)
+  ip_address    String?   @db.VarChar(50)
+  device_info   String?   @db.VarChar(150)
+  reason        String?
+  request_count Int?      @default(0)
+  banned_at     DateTime? @default(now()) @db.Timestamp(6)
+  expires_at    DateTime  @db.Timestamp(6)
+  is_active     Boolean?  @default(true)
+}
+
+model system_security_log {
+  log_id      Int       @id @default(autoincrement())
+  event_type  String    @db.VarChar(50)
+  ip_address  String?   @db.VarChar(50)
+  device_info String?   @db.VarChar(150)
+  path        String?   @db.VarChar(255)
+  detail      String?
+  created_at  DateTime? @default(now()) @db.Timestamp(6)
 }

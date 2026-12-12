@@ -4,20 +4,37 @@ const express = require('express');
 const router = express.Router();
 const asyncHandler = require('../errors/asyncHandler');
 const { authenticateAccessToken } = require('../middlewares/auth');
+const { authRateLimiter } = require('../middlewares/rateLimiter');
 const {
     register,
     login,
+    verifyLoginOtp,
+    requestOtp,
+    changePassword,
+    toggleTwoFactor,
+    getActiveSessions,
+    revokeSession,
+    revokeOtherSessions,
+    getSecurityAlerts,
     refresh,
     logout,
     socialGoogle,
     getMe,
 } = require('../controllers/authController');
 
-router.post('/register', asyncHandler(register));
-router.post('/login', login);
+router.post('/register', authRateLimiter, asyncHandler(register));
+router.post('/login', authRateLimiter, login);
+router.post('/verify-login-otp', authRateLimiter, asyncHandler(verifyLoginOtp));
+router.post('/request-otp', authRateLimiter, authenticateAccessToken, asyncHandler(requestOtp));
+router.post('/change-password', authenticateAccessToken, asyncHandler(changePassword));
+router.patch('/security/2fa', authenticateAccessToken, asyncHandler(toggleTwoFactor));
+router.get('/security/alerts', authenticateAccessToken, asyncHandler(getSecurityAlerts));
+router.get('/sessions', authenticateAccessToken, asyncHandler(getActiveSessions));
+router.post('/sessions/revoke-others', authenticateAccessToken, asyncHandler(revokeOtherSessions));
+router.delete('/sessions/:tokenId', authenticateAccessToken, asyncHandler(revokeSession));
 router.post('/refresh', refresh);
 router.post('/logout', logout);
-router.post('/social/google', socialGoogle);
+router.post('/social/google', authRateLimiter, socialGoogle);
 router.get('/me', authenticateAccessToken, getMe);
 
 module.exports = router;

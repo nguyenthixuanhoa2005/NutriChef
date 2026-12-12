@@ -1,0 +1,359 @@
+'use strict';
+
+jest.mock('../src/config/db', () => ({
+    prisma: {
+        app_user: {
+            findFirst: jest.fn(),
+            findUnique: jest.fn(),
+            update: jest.fn(),
+        },
+        user_role: {
+            findMany: jest.fn(),
+        },
+        refresh_token: {
+            create: jest.fn(),
+            findMany: jest.fn(),
+            updateMany: jest.fn(),
+        },
+        login_history: {
+            create: jest.fn(),
+            findMany: jest.fn(),
+        },
+        otp_verification: {
+            updateMany: jest.fn(),
+            create: jest.fn(),
+            findFirst: jest.fn(),
+            update: jest.fn(),
+        },
+        security_ban: {
+            findMany: jest.fn(),
+            upsert: jest.fn(),
+            updateMany: jest.fn(),
+        },
+        system_security_log: {
+            create: jest.fn(),
+            findMany: jest.fn(),
+        },
+        $transaction: jest.fn(async (arg) => (Array.isArray(arg) ? Promise.all(arg) : arg({}))),
+    },
+}));
+
+jest.mock('../src/services/dbSetupService', () => ({
+    ensureAuthSecurityReady: jest.fn().mockResolvedValue(undefined),
+}));
+
+process.env.JWT_ACCESS_SECRET = 'test-access-secret';
+process.env.JWT_REFRESH_SECRET = 'test-refresh-secret';
+
+const { prisma } = require('../src/config/db');
+const { validateStrongPassword } = require('../src/utils/recipeUtils');
+const authController = require('../src/controllers/authController');
+const adminUserController = require('../src/controllers/admin/adminUserController');
+const {
+    ddosProtection,
+    createRateLimiter,
+    getSecurityMonitorSnapshot,
+    unbanClientKey,
+    resetRateLimiterState,
+} = require('../src/middlewares/rateLimiter');
+
+const createRes = () => {
+    const res = {
+        statusCode: 200,
+        body: null,
+        status: jest.fn((code) => {
+            res.statusCode = code;
+            return res;
+        }),
+        json: jest.fn((data) => {
+            res.body = data;
+            return res;
+        }),
+    };
+    return res;
+};
+
+describe('Auth security & password policy', () => {
+    beforeEach(() => {
+        jest.clearAllMocks();
+        resetRateLimiterState();
+        prisma.user_role.findMany.mockResolvedValue([{ role: { role_name: 'USER' } }]);
+        prisma.refresh_token.create.mockResolvedValue({});
+        prisma.refresh_token.findMany.mockResolvedValue([]);
+        prisma.refresh_token.updateMany.mockResolvedValue({ count: 0 });
+        prisma.login_history.create.mockResolvedValue({});
+        prisma.login_history.findMany.mockResolvedValue([]);
+        prisma.security_ban.findMany.mockResolvedValue([]);
+        prisma.security_ban.upsert.mockResolvedValue({});
+        prisma.security_ban.updateMany.mockResolvedValue({ count: 1 });
+        prisma.system_security_log.create.mockResolvedValue({});
+        prisma.system_security_log.findMany.mockResolvedValue([]);
+        prisma.app_user.update.mockResolvedValue({});
+    });
+
+    test('validateStrongPassword enforces 8 chars, upper, lower, digit, special, 4 unique chars', () => {
+        expect(validateStrongPassword('Ab1!abcd').valid).toBe(true);
+        expect(validateStrongPassword('Ab1!abc').valid).toBe(false); // 7 chars
+        expect(validateStrongPassword('ab1!abcd').valid).toBe(false); // no upper
+        expect(validateStrongPassword('AB1!ABCD').valid).toBe(false); // no lower
+        expect(validateStrongPassword('Abc!efgh').valid).toBe(false); // no digit
+        expect(validateStrongPassword('Abc1efgh').valid).toBe(false); // no special
+        expect(validateStrongPassword('Aa1!Aa1!').valid).toBe(true);  // A, a, 1, ! = 4 unique
+        expect(validateStrongPassword('Aa1!Aa1!'.slice(0, 3) + 'AAAAA').valid).toBe(false); // only 3 unique (A, a, 1)
+    });
+
+    test('login lazily hashes legacy plaintext password and omits password_hash from response', async () => {
+        prisma.app_user.findFirst.mockResolvedValue({
+            user_id: 10,
+            email: 'legacy@test.com',
+            password_hash: '123456', // legacy plaintext
+            full_name: 'Legacy User',
+            avatar_url: null,
+            status: 'ACTIVE',
+            equipped_title: null,
+            failed_login_attempts: 0,
+            locked_reason: null,
+            password_updated_at: new Date('2026-01-01T00:00:00.000Z'),
+            create_at: new Date('2026-01-01T00:00:00.000Z'),
+            two_factor_enabled: false,
+            deleted_at: null,
+        });
+
+        const req = { body: { email: 'legacy@test.com', password: '123456' }, headers: {}, ip: '127.0.0.1' };
+        const res = createRes();
+
+        await authController.login(req, res);
+
+        expect(res.statusCode).toBe(200);
+        expect(res.body.status).toBe('success');
+        expect(res.body.user.password_hash).toBeUndefined();
+        expect(prisma.app_user.update).toHaveBeenCalledWith(
+            expect.objectContaining({
+                where: { user_id: 10 },
+                data: expect.objectContaining({
+                    password_hash: expect.stringMatching(/^\$2[ab]\$/),
+                }),
+            })
+        );
+    });
+
+    test('login warns at 5th failed attempt and locks account at 10th failed attempt', async () => {
+        prisma.app_user.findFirst.mockResolvedValue({
+            user_id: 11,
+            email: 'warn@test.com',
+            password_hash: 'correct',
+            full_name: 'Warn User',
+            status: 'ACTIVE',
+            failed_login_attempts: 4,
+            deleted_at: null,
+        });
+
+        const resWarn = createRes();
+        await authController.login(
+            { body: { email: 'warn@test.com', password: 'wrong' }, headers: {}, ip: '127.0.0.1' },
+            resWarn
+        );
+        expect(resWarn.statusCode).toBe(401);
+        expect(resWarn.body.remainingAttempts).toBe(5);
+        expect(resWarn.body.message).toContain('Cảnh báo');
+
+        prisma.app_user.findFirst.mockResolvedValue({
+            user_id: 11,
+            email: 'warn@test.com',
+            password_hash: 'correct',
+            full_name: 'Warn User',
+            status: 'ACTIVE',
+            failed_login_attempts: 9,
+            deleted_at: null,
+        });
+
+        const resLock = createRes();
+        await authController.login(
+            { body: { email: 'warn@test.com', password: 'wrong' }, headers: {}, ip: '127.0.0.1' },
+            resLock
+        );
+        expect(resLock.statusCode).toBe(423);
+        expect(resLock.body.accountLocked).toBe(true);
+        expect(prisma.app_user.update).toHaveBeenCalledWith(
+            expect.objectContaining({
+                where: { user_id: 11 },
+                data: expect.objectContaining({ status: 'BLOCKED', failed_login_attempts: 10 }),
+            })
+        );
+    });
+
+    test('login returns otp_required when 2FA is enabled', async () => {
+        prisma.app_user.findFirst.mockResolvedValue({
+            user_id: 12,
+            email: '2fa@test.com',
+            password_hash: 'secret',
+            full_name: '2FA User',
+            status: 'ACTIVE',
+            failed_login_attempts: 0,
+            two_factor_enabled: true,
+            deleted_at: null,
+        });
+        prisma.otp_verification.updateMany.mockResolvedValue({ count: 0 });
+        prisma.otp_verification.create.mockResolvedValue({});
+
+        const res = createRes();
+        await authController.login(
+            { body: { email: '2fa@test.com', password: 'secret' }, headers: {}, ip: '127.0.0.1' },
+            res
+        );
+
+        expect(res.statusCode).toBe(200);
+        expect(res.body.requiresOtp).toBe(true);
+        expect(res.body.status).toBe('otp_required');
+        expect(prisma.otp_verification.create).toHaveBeenCalled();
+    });
+
+    test('adminUserController.updateUserLockStatus unlocks and resets failed attempts', async () => {
+        prisma.user_role.findMany.mockResolvedValue([{ role: { role_name: 'ADMIN' } }]);
+        prisma.app_user.findUnique.mockResolvedValue({ user_id: 20, status: 'BLOCKED' });
+
+        const res = createRes();
+        await adminUserController.updateUserLockStatus(
+            { authUser: { user_id: 1 }, params: { id: '20' }, body: { action: 'UNLOCK' } },
+            res
+        );
+
+        expect(res.statusCode).toBe(200);
+        expect(res.body.userStatus).toBe('ACTIVE');
+        expect(prisma.app_user.update).toHaveBeenCalledWith(
+            expect.objectContaining({
+                where: { user_id: 20 },
+                data: expect.objectContaining({ status: 'ACTIVE', failed_login_attempts: 0 }),
+            })
+        );
+    });
+
+    test('ddosProtection bans device/private IP without banning shared public Wi-Fi IP', async () => {
+        const next = jest.fn();
+        const floodReq = {
+            headers: { 'x-device-id': 'dev-flood-1' },
+            ip: '203.0.113.10', // shared public Wi-Fi IP
+            originalUrl: '/api/recipes',
+        };
+        const otherUserSameWifiReq = {
+            headers: { 'x-device-id': 'dev-clean-2' },
+            ip: '203.0.113.10', // same public Wi-Fi IP
+            originalUrl: '/api/recipes',
+        };
+
+        for (let i = 1; i < 100; i += 1) {
+            const res = createRes();
+            ddosProtection(floodReq, res, next);
+            expect(res.statusCode).toBe(200);
+        }
+        expect(next).toHaveBeenCalledTimes(99);
+
+        const blockedRes = createRes();
+        ddosProtection(floodReq, blockedRes, next);
+        expect(blockedRes.statusCode).toBe(429);
+        expect(blockedRes.body.code).toBe('DDOS_TEMP_BANNED');
+        expect(prisma.security_ban.upsert).toHaveBeenCalledWith(
+            expect.objectContaining({
+                where: { client_key: 'dev:dev-flood-1' },
+            })
+        );
+        expect(prisma.system_security_log.create).toHaveBeenCalled();
+
+        // Another user on the same public Wi-Fi IP must NOT be affected
+        const otherRes = createRes();
+        ddosProtection(otherUserSameWifiReq, otherRes, next);
+        expect(otherRes.statusCode).toBe(200);
+        expect(next).toHaveBeenCalledTimes(100);
+
+        const snapshot = await getSecurityMonitorSnapshot();
+        expect(snapshot.bannedClients.length).toBe(1);
+        expect(snapshot.bannedClients[0].key).toBe('dev:dev-flood-1');
+
+        expect(await unbanClientKey('dev:dev-flood-1')).toBe(true);
+    });
+
+    test('createRateLimiter blocks requests over limit with 429', () => {
+        const limiter = createRateLimiter({ windowMs: 60000, max: 2, keyPrefix: 'test' });
+        const next = jest.fn();
+        const req = { headers: {}, ip: '10.0.0.5', originalUrl: '/api/auth/login' };
+
+        const res1 = createRes();
+        res1.setHeader = jest.fn();
+        limiter(req, res1, next);
+        limiter(req, res1, next);
+        expect(next).toHaveBeenCalledTimes(2);
+
+        const resBlocked = createRes();
+        resBlocked.setHeader = jest.fn();
+        limiter(req, resBlocked, next);
+        expect(resBlocked.statusCode).toBe(429);
+        expect(resBlocked.body.code).toBe('RATE_LIMIT_EXCEEDED');
+    });
+
+    test('login detects new device/IP anomaly and returns securityAlert', async () => {
+        prisma.app_user.findFirst.mockResolvedValue({
+            user_id: 15,
+            email: 'anom@test.com',
+            password_hash: 'secret',
+            full_name: 'Anom User',
+            status: 'ACTIVE',
+            failed_login_attempts: 0,
+            two_factor_enabled: false,
+            deleted_at: null,
+        });
+        prisma.login_history.findMany.mockResolvedValue([
+            { ip_address: '192.168.1.10', device_info: 'ANDROID (Pixel)' },
+        ]);
+
+        const res = createRes();
+        await authController.login(
+            {
+                body: { email: 'anom@test.com', password: 'secret' },
+                headers: { 'x-device-name': 'IOS (iPhone 15)' },
+                ip: '203.0.113.50',
+            },
+            res
+        );
+
+        expect(res.statusCode).toBe(200);
+        expect(res.body.securityAlert).toContain('thiết bị mới');
+    });
+
+    test('getActiveSessions and revokeSession manage user login devices', async () => {
+        prisma.refresh_token.findMany.mockResolvedValue([
+            {
+                token_id: 101,
+                token: 'tok-current',
+                device_info: 'ANDROID (Pixel)',
+                ip_address: '192.168.1.10',
+                create_at: new Date('2026-01-01T00:00:00.000Z'),
+                expired_at: new Date('2026-12-31T00:00:00.000Z'),
+            },
+            {
+                token_id: 102,
+                token: 'tok-other',
+                device_info: 'WEB (Chrome)',
+                ip_address: '1.2.3.4',
+                create_at: new Date('2026-01-02T00:00:00.000Z'),
+                expired_at: new Date('2026-12-31T00:00:00.000Z'),
+            },
+        ]);
+
+        const resList = createRes();
+        await authController.getActiveSessions(
+            { authUser: { user_id: 15 }, headers: { 'x-refresh-token': 'tok-current' }, query: {} },
+            resList
+        );
+        expect(resList.body.sessions).toHaveLength(2);
+        expect(resList.body.sessions[0].isCurrent).toBe(true);
+        expect(resList.body.sessions[0].token).toBeUndefined();
+
+        prisma.refresh_token.updateMany.mockResolvedValue({ count: 1 });
+        const resRevoke = createRes();
+        await authController.revokeSession(
+            { authUser: { user_id: 15 }, params: { tokenId: '102' } },
+            resRevoke
+        );
+        expect(resRevoke.statusCode).toBe(200);
+    });
+});

@@ -5,6 +5,8 @@
 -- =======================================================
 BEGIN;
 TRUNCATE TABLE
+    system_security_log, security_ban,
+    otp_verification, login_history,
     meal_plan_item, meal_plan, user_achievement, achievement,
     recipe_submission, user_preference, recommendation_log,
     user_premium_history, payment, refresh_token, user_role,
@@ -2126,5 +2128,24 @@ INSERT INTO achievement (name, description, criteria_type, criteria_value, title
 ('Người đánh giá tận tâm', 'Gửi 5 đánh giá cho các công thức', 'REVIEW_COUNT', 5, 'Chuyên gia phê bình'),
 ('Kẻ sành ăn', 'Lưu 10 công thức vào mục yêu thích', 'FAVORITE_COUNT', 10, 'Kẻ sành ăn'),
 ('Chuyên gia lên thực đơn', 'Lưu 5 mâm cơm yêu thích', 'MEAL_SET_COUNT', 5, 'Kiến trúc sư món ăn');
+
+-- Seed security metadata & sample logs
+UPDATE app_user
+SET failed_login_attempts = 10,
+    last_failed_login_at = CURRENT_TIMESTAMP,
+    locked_at = CURRENT_TIMESTAMP,
+    locked_reason = 'Đăng nhập sai mật khẩu quá 10 lần liên tiếp'
+WHERE email = 'cuc@gmail.com';
+
+INSERT INTO login_history (user_id, email, ip_address, device_info, is_success, failure_reason)
+SELECT user_id, email, '192.168.1.10', 'ANDROID (Pixel 7)', TRUE, NULL
+FROM app_user WHERE email = 'hoa@gmail.com';
+
+INSERT INTO login_history (user_id, email, ip_address, device_info, is_success, failure_reason)
+SELECT user_id, email, '192.168.1.88', 'ANDROID (Unknown Device)', FALSE, 'Sai mật khẩu lần 10 - Tự động khóa tài khoản'
+FROM app_user WHERE email = 'cuc@gmail.com';
+
+INSERT INTO system_security_log (event_type, ip_address, device_info, path, detail)
+VALUES ('SYSTEM_INIT', '127.0.0.1', 'Server', '/api/auth', 'Khởi tạo hệ thống bảo mật, rate-limit và giám sát bất thường');
 
 COMMIT;

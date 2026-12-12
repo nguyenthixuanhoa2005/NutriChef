@@ -747,7 +747,6 @@ export default function ShoppingListScreen({
                 })}
               </View>
             ))}
-            <Text style={styles.monthHint}>Gạt lên/xuống để đổi tháng • Chạm ngày để lọc giỏ</Text>
           </View>
         ) : (
           <View style={styles.weekStrip} {...weekSwipeResponder.panHandlers}>
@@ -1420,5 +1419,4 @@ const styles = StyleSheet.create({
   monthCountTxt: { fontSize: 9.5, fontWeight: '700', marginTop: 2 },
   monthCountPending: { color: COLORS.primaryDeep },
   monthCountDone: { color: COLORS.successDeep },
-  monthHint: { textAlign: 'center', fontSize: 11.5, color: COLORS.textMuted, marginTop: 6 },
 });

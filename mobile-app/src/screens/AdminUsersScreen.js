@@ -22,6 +22,7 @@ const ROLE_FILTERS = [
   { key: 'all', label: 'Tất cả' },
   { key: 'admin', label: 'Quản trị' },
   { key: 'user', label: 'Thành viên' },
+  { key: 'locked', label: 'Bị khóa / Bất thường' },
 ];
 
 const UserCard = ({ user, onPress, onEdit, onDelete }) => (
@@ -56,6 +57,15 @@ const UserCard = ({ user, onPress, onEdit, onDelete }) => (
           <Text style={styles.userRole}>{user.role === 'admin' ? 'Quản trị' : 'Thành viên'}</Text>
           <Text style={styles.dot}>•</Text>
           <Text style={styles.userDate}>{new Date(user.created_at).toLocaleDateString('vi-VN')}</Text>
+          {user.status === 'BLOCKED' ? (
+            <View style={styles.lockedBadge}>
+              <Text style={styles.lockedBadgeText}>Đã khóa</Text>
+            </View>
+          ) : (user.failed_login_attempts || 0) >= 3 ? (
+            <View style={styles.warnBadge}>
+              <Text style={styles.warnBadgeText}>Sai {user.failed_login_attempts}/10</Text>
+            </View>
+          ) : null}
         </View>
       </View>
     </Pressable>
@@ -94,6 +104,10 @@ export default function AdminUsersScreen({
   const [selectedUser, setSelectedUser] = useState(null);
   const [userRecipes, setUserRecipes] = useState([]);
   const [loadingRecipes, setLoadingRecipes] = useState(false);
+  const [userSecurity, setUserSecurity] = useState(null);
+  const [userAnomalies, setUserAnomalies] = useState([]);
+  const [userLoginLogs, setUserLoginLogs] = useState([]);
+  const [lockSubmitting, setLockSubmitting] = useState(false);
 
   const [formData, setFormData] = useState({ full_name: '', email: '', password: '', role: 'user' });
   const [errors, setErrors] = useState({});
@@ -142,7 +156,11 @@ export default function AdminUsersScreen({
         (u) => u.full_name?.toLowerCase().includes(q) || u.email?.toLowerCase().includes(q)
       );
     }
-    if (filterRole !== 'all') result = result.filter((u) => u.role === filterRole);
+    if (filterRole === 'locked') {
+      result = result.filter((u) => u.status === 'BLOCKED' || u.is_anomalous || (u.failed_login_attempts || 0) >= 3);
+    } else if (filterRole !== 'all') {
+      result = result.filter((u) => u.role === filterRole);
+    }
     setFilteredUsers(result);
   }, [searchQuery, filterRole, users]);
 
@@ -202,14 +220,56 @@ export default function AdminUsersScreen({
     setSelectedUser(targetUser);
     setIsDetailVisible(true);
     setLoadingRecipes(true);
+    setUserSecurity(null);
+    setUserAnomalies([]);
+    setUserLoginLogs([]);
     try {
-      const data = await authRequest(`/api/admin/users/${targetUser.id}/recipes`);
-      setUserRecipes(Array.isArray(data?.recipes) ? data.recipes : []);
+      const [recipesRes, securityRes] = await Promise.all([
+        authRequest(`/api/admin/users/${targetUser.id}/recipes`),
+        authRequest(`/api/admin/users/${targetUser.id}/security`).catch(() => null),
+      ]);
+      setUserRecipes(Array.isArray(recipesRes?.recipes) ? recipesRes.recipes : []);
+      if (securityRes) {
+        setUserSecurity(securityRes.security || null);
+        setUserAnomalies(Array.isArray(securityRes.anomalies) ? securityRes.anomalies : []);
+        setUserLoginLogs(Array.isArray(securityRes.logs) ? securityRes.logs : []);
+      }
     } catch (error) {
       setUserRecipes([]);
-      Alert.alert('Thông báo', getFriendlyErrorMessage(error, 'Không thể tải công thức của người dùng.'));
+      Alert.alert('Thông báo', getFriendlyErrorMessage(error, 'Không thể tải thông tin người dùng.'));
     } finally {
       setLoadingRecipes(false);
+    }
+  };
+
+  const handleToggleLockUser = async (targetUser) => {
+    if (!targetUser) return;
+    const isBlocked = (userSecurity?.status || targetUser.status) === 'BLOCKED';
+    const action = isBlocked ? 'UNLOCK' : 'LOCK';
+
+    try {
+      setLockSubmitting(true);
+      const res = await authRequest(`/api/admin/users/${targetUser.id}/lock-status`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action,
+          reason: isBlocked ? undefined : 'Khóa tài khoản từ trang quản trị do phát hiện bất thường',
+        }),
+      });
+      Alert.alert('Thành công', res?.message || 'Đã cập nhật trạng thái tài khoản.');
+      await fetchUsers(true);
+      const refreshedSec = await authRequest(`/api/admin/users/${targetUser.id}/security`).catch(() => null);
+      if (refreshedSec) {
+        setUserSecurity(refreshedSec.security || null);
+        setUserAnomalies(Array.isArray(refreshedSec.anomalies) ? refreshedSec.anomalies : []);
+        setUserLoginLogs(Array.isArray(refreshedSec.logs) ? refreshedSec.logs : []);
+      }
+      setSelectedUser((prev) => (prev ? { ...prev, status: isBlocked ? 'ACTIVE' : 'BLOCKED' } : prev));
+    } catch (error) {
+      Alert.alert('Lỗi', getFriendlyErrorMessage(error, 'Không thể thay đổi trạng thái khóa tài khoản.'));
+    } finally {
+      setLockSubmitting(false);
     }
   };
 
@@ -388,6 +448,80 @@ export default function AdminUsersScreen({
           </Text>
         </View>
 
+        <View style={styles.securityBox}>
+          <View style={styles.securityHeaderRow}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.detailSectionTitle}>Bảo mật & Bất thường</Text>
+              <Text style={styles.securityMetaText}>
+                Trạng thái: {(userSecurity?.status || selectedUser?.status) === 'BLOCKED' ? 'Đang bị khóa' : 'Hoạt động'}
+                {' • '}Sai MK: {userSecurity?.failed_login_attempts ?? selectedUser?.failed_login_attempts ?? 0}/10
+                {' • '}2FA: {(userSecurity?.two_factor_enabled ?? selectedUser?.two_factor_enabled) ? 'Bật' : 'Tắt'}
+              </Text>
+            </View>
+            {selectedUser ? (
+              <Pressable
+                style={[
+                  styles.lockToggleBtn,
+                  (userSecurity?.status || selectedUser.status) === 'BLOCKED'
+                    ? styles.unlockBtnBg
+                    : styles.lockBtnBg,
+                ]}
+                onPress={() => handleToggleLockUser(selectedUser)}
+                disabled={lockSubmitting}
+              >
+                <Feather
+                  name={(userSecurity?.status || selectedUser.status) === 'BLOCKED' ? 'unlock' : 'lock'}
+                  size={13}
+                  color={COLORS.white}
+                />
+                <Text style={styles.lockToggleText}>
+                  {lockSubmitting
+                    ? 'Đang xử lý...'
+                    : (userSecurity?.status || selectedUser.status) === 'BLOCKED'
+                      ? 'Mở khóa'
+                      : 'Khóa acc'}
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+
+          {userAnomalies.length > 0 ? (
+            <View style={styles.anomalyList}>
+              {userAnomalies.map((msg, idx) => (
+                <Text key={`anom-${idx}`} style={styles.anomalyItem}>
+                  • {msg}
+                </Text>
+              ))}
+            </View>
+          ) : (
+            <Text style={styles.securitySafeText}>Không phát hiện bất thường.</Text>
+          )}
+
+          {userLoginLogs.length > 0 ? (
+            <View style={styles.logsWrap}>
+              <Text style={styles.logsTitle}>Lịch sử đăng nhập gần đây ({userLoginLogs.length})</Text>
+              <ScrollView style={styles.logsScroll} nestedScrollEnabled>
+                {userLoginLogs.slice(0, 8).map((log) => (
+                  <View key={log.history_id} style={styles.logRow}>
+                    <Text style={[styles.logStatus, log.is_success ? styles.logOk : styles.logFail]}>
+                      {log.is_success ? '✓' : '✕'}
+                    </Text>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.logReason} numberOfLines={1}>
+                        {log.failure_reason || 'Đăng nhập thành công'}
+                      </Text>
+                      <Text style={styles.logMeta} numberOfLines={1}>
+                        IP: {log.ip_address || '--'} •{' '}
+                        {log.created_at ? new Date(log.created_at).toLocaleString('vi-VN') : '--'}
+                      </Text>
+                    </View>
+                  </View>
+                ))}
+              </ScrollView>
+            </View>
+          ) : null}
+        </View>
+
         <View style={styles.detailSectionHeader}>
           <Text style={styles.detailSectionTitle}>Công thức đã đăng</Text>
           <Text style={styles.detailCount}>{userRecipes.length}</Text>
@@ -462,6 +596,66 @@ const styles = StyleSheet.create({
   userRole: { fontSize: 11, fontWeight: '700', color: COLORS.admin },
   dot: { fontSize: 11, color: COLORS.borderStrong, marginHorizontal: 4 },
   userDate: { fontSize: 11, color: COLORS.textPlaceholder },
+  lockedBadge: {
+    marginLeft: 6,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 999,
+    backgroundColor: '#fee2e2',
+  },
+  lockedBadgeText: { fontSize: 10.5, fontWeight: '700', color: COLORS.danger },
+  warnBadge: {
+    marginLeft: 6,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 999,
+    backgroundColor: '#fef3c7',
+  },
+  warnBadgeText: { fontSize: 10.5, fontWeight: '700', color: '#b45309' },
+  securityBox: {
+    backgroundColor: COLORS.surfaceMuted,
+    borderRadius: 12,
+    padding: 10,
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  securityHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  securityMetaText: { fontSize: 11.5, color: COLORS.textSecondary, marginTop: 2 },
+  lockToggleBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 999,
+  },
+  lockBtnBg: { backgroundColor: COLORS.danger },
+  unlockBtnBg: { backgroundColor: COLORS.success },
+  lockToggleText: { fontSize: 11.5, fontWeight: '700', color: COLORS.white },
+  anomalyList: {
+    marginTop: 8,
+    backgroundColor: '#fef2f2',
+    borderRadius: 8,
+    padding: 8,
+    gap: 2,
+  },
+  anomalyItem: { fontSize: 11.5, color: COLORS.danger, fontWeight: '600' },
+  securitySafeText: { fontSize: 11.5, color: COLORS.successDark || COLORS.success, marginTop: 6, fontWeight: '600' },
+  logsWrap: { marginTop: 8, borderTopWidth: 1, borderTopColor: COLORS.border, paddingTop: 6 },
+  logsTitle: { fontSize: 11.5, fontWeight: '700', color: COLORS.textHeading, marginBottom: 4 },
+  logsScroll: { maxHeight: 110 },
+  logRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 6, paddingVertical: 3 },
+  logStatus: { fontSize: 12, fontWeight: '800', width: 14 },
+  logOk: { color: COLORS.success },
+  logFail: { color: COLORS.danger },
+  logReason: { fontSize: 11.5, color: COLORS.textBody, fontWeight: '600' },
+  logMeta: { fontSize: 10.5, color: COLORS.textMuted },
   userActions: { flexDirection: 'row', alignItems: 'center', paddingRight: 12, gap: 8 },
   actionBtn: { width: 34, height: 34, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
   editBtnBg: { backgroundColor: COLORS.adminSoft },

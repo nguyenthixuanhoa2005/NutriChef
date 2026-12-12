@@ -61,10 +61,12 @@ const issueRefreshToken = (user) => jwt.sign(
     }
 );
 
+const { getClientIp, extractDeviceName } = require('../services/securityService');
+
 const saveRefreshToken = async (userId, refreshToken, req) => {
     const expiredAt = new Date(Date.now() + refreshTokenExpiresMs);
-    const deviceInfo = String(req.headers['user-agent'] || 'unknown').slice(0, 100);
-    const ipAddress = String(req.ip || req.connection?.remoteAddress || 'unknown').slice(0, 50);
+    const deviceInfo = extractDeviceName(req);
+    const ipAddress = getClientIp(req);
 
     await prisma.refresh_token.create({
         data: {
@@ -137,6 +139,9 @@ const authenticateAccessToken = async (req, res, next) => {
                       avatar_url: true,
                       status: true,
                       equipped_title: true,
+                      two_factor_enabled: true,
+                      password_updated_at: true,
+                      create_at: true,
                       deleted_at: true,
                   },
               })

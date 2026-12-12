@@ -5,7 +5,25 @@ const AppError = require('../errors/AppError');
 
 // --- VALIDATION ---
 const LOGIN_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const LOGIN_PASSWORD_POLICY_REGEX = /^(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{6,}$/;
+const LOGIN_PASSWORD_POLICY_REGEX = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/;
+
+const validateStrongPassword = (password) => {
+    const value = String(password || '');
+    const missing = [];
+    if (value.length < 8) missing.push('ít nhất 8 ký tự');
+    if (!/[A-Z]/.test(value)) missing.push('1 chữ cái viết hoa (A-Z)');
+    if (!/[a-z]/.test(value)) missing.push('1 chữ cái viết thường (a-z)');
+    if (!/\d/.test(value)) missing.push('1 chữ số (0-9)');
+    if (!/[^A-Za-z0-9]/.test(value)) missing.push('1 ký tự đặc biệt (!@#$%^&*)');
+    if (new Set(value.split('')).size < 4) missing.push('ít nhất 4 ký tự khác nhau');
+    return {
+        valid: missing.length === 0,
+        missing,
+        message: missing.length > 0
+            ? `Mật khẩu chưa đạt yêu cầu: cần ${missing.join(', ')}.`
+            : '',
+    };
+};
 
 const requireBodyField = (value, message) => {
     if (!value) {
@@ -257,6 +275,7 @@ const expandAiKeywords = (keywords) => {
 module.exports = {
     LOGIN_EMAIL_REGEX,
     LOGIN_PASSWORD_POLICY_REGEX,
+    validateStrongPassword,
     requireBodyField,
     normalizeText,
     capitalizeWords,

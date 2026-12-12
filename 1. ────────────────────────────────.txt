@@ -1,0 +1,99 @@
+1. ────────────────────────────────────────────────────────────
+> ê hiện tại cảm giác nó bị sao nhỉ kiểu nó ko được kiểu giúp user nhiều ý, t nghĩ là lúc mà kiểu bên giỏ đi chợ kia
+  kìa tích xong của 1 món thì bên lịch cũng sẽ đồng bộ theo nếu mà nó tích hết nguyên liệu của món đó thì nó sẽ hiện 1
+  thông báo là kiểu Đã có đủ nguyên liệu nấu món ....bắt đầu nấu ngay kiểu v hoặc dấu x để tắt r khi mà nó bấm nấu ăn ý
+  thì nó sẽ phải tích bên dưới xem đã đủ nguyên liệu chưa ms được nấu chứ vs cả chỗ giỏ đi chợ thiết kế theo kiểu món r
+  dropdown ra nguyên liệu có thể đóng vào mở ra kiểu v nó sẽ kiểu dễ nhìn hơn ko bị loạn như hiện tại
+
+
+2. > ê mấy cái mà add vào db hiện tại mà chưa có trong file DB.sql vs Data.sql ý dùng cái j j kìa nó cũng cần p được cập
+  nhật vào 2 file đấy để lúc t chạy cập nhật db t còn biết chứ
+
+3.thêm các rule cho cái mật khaair khi đăng ký như thế này
+  nhưng mà yêu cầu tầm 8 ký tự thay vì 12 nhé nhập thiếu gì là nó đỏ còn đúng thì nó hiện xanh kiểu như check list ý
+  còn các mk hiện tại, còn đăng nhập thì hiện đúng sai thôi hahaa vì có những mk trc đó lưu ở db nó khác mà , thêm các
+  rule sau - hashpass, tt nhạy cảm (nếu như mà kiểu chạy db trc đấy mà nó ch hash thì khi đăng nhập lại nó sẽ hash cái
+  pass đấy)- bảo vệ tài khoản, mã xác thực O2Auth, đổi mk định kỳ
+  - đăng nhập sai quá bn lần là sẽ khoá acc (chăc tầm 10 lần, nhớ cảnh báo nó nhé hahaa) vs thêm cho admin luôn phần mà
+  kiểu mở khóa acc cho nó ý hoặc là khóa acc (phải xem được kiểu bất thường của nó)- Xác thực OTP: Xác minh khi đăng
+  nhập hoặc đổi mật khẩu
+-->   1. Checklist mật khẩu khi đăng ký & đổi mật khẩu (8 ký tự, xanh/đỏ theo từng điều kiện)
+      • mobile-app/src/components/PasswordChecklist.js & mobile-app/src/screens/RegisterScreen.js: kiểm tra real-time
+      6 điều kiện (ít nhất 8 ký tự, 1 chữ hoa, 1 chữ thường, 1 chữ số, 1 ký tự đặc biệt, 4 ký tự khác nhau) — thiếu
+      hiển thị đỏ, đạt hiển thị xanh.
+      • backend-api/src/utils/recipeUtils.js: hàm validateStrongPassword kiểm tra cùng bộ rule trên backend khi đăng
+      ký và đổi mật khẩu.
+      • mobile-app/src/screens/LoginScreen.js & backend-api/src/controllers/authController.js: màn hình đăng nhập
+      không ép rule độ mạnh mật khẩu để tương thích các tài khoản cũ trong DB.
+  2. Hash password, ẩn thông tin nhạy cảm & tự động hash mật khẩu cũ khi đăng nhập
+      • backend-api/src/controllers/authController.js: khi đăng nhập thành công bằng mật khẩu plain-text cũ trong DB
+      (chưa có prefix $2a$/$2b$), hệ thống tự hash bằng bcrypt và cập nhật lại vào app_user (cùng
+      password_updated_at).
+      • backend-api/src/services/authService.js: sanitizeUser loại bỏ các trường nhạy cảm (password_hash, code_hash,
+      v.v.) trước khi trả về client. Đã bổ sung thêm two_factor_enabled, password_updated_at, create_at vào query của
+      refresh trong backend-api/src/controllers/authController.js:469-485.
+  3. Bảo vệ tài khoản, O2Auth / OTP khi đăng nhập & đổi mật khẩu, nhắc đổi mật khẩu định kỳ
+      • mobile-app/src/components/AccountSecurityModal.js & backend-api/src/routes/auth.routes.js: hỗ trợ bật/tắt xác
+      thực 2 bước (OTP 6 số), xác thực OTP khi đăng nhập (verify-login-otp) và khi đổi mật khẩu (request-otp, change-
+      password), đồng thời cảnh báo đổi mật khẩu định kỳ sau 90 ngày (passwordChangeRecommended).
+  4. Khóa tài khoản khi đăng nhập sai (10 lần) + cảnh báo + Admin xem bất thường & khóa/mở khóa
+      • backend-api/src/controllers/authController.js: cảnh báo số lần thử còn lại từ lần sai thứ 5
+      (WARNING_THRESHOLD = 5), tự động khóa tài khoản (status: 'BLOCKED') và thu hồi refresh token ở lần sai thứ 10
+      (MAX_FAILED_LOGIN_ATTEMPTS = 10, HTTP 423).
+      • backend-api/src/controllers/admin/adminUserController.js & mobile-app/src/screens/AdminUsersScreen.js: Admin
+      lọc được tài khoản bị khóa/bất thường, xem chi tiết cảnh báo bất thường + lịch sử đăng nhập (GET
+      /api/admin/users/:id/security), và khóa/mở khóa tài khoản (PATCH /api/admin/users/:id/lock-status).
+  5. Kiểm thử (Jest)
+      • Cập nhật mock expectation trong backend-api/test/prismaMigration.test.js:471-490 và bổ sung unit test tại
+      backend-api/test/authSecurity.test.js.
+      • Chạy npm test trong backend-api: 5/5 test suites passed (50/50 tests passed) (dùng Prisma mock cho DB).
+---------
+4. nốt các bảo mật còn lại:
+  1. Rate Limit & Chống DDoS/Flood cơ bản (tự động ban IP/thiết bị)
+
+  • backend-api/src/middlewares/rateLimiter.js & backend-api/server.js:
+      • ddosProtection: theo dõi số request theo IP/thiết bị trong 1 phút; nếu đạt ≥ 100 request/phút sẽ tự động tạm
+      chặn IP và thiết bị đó trong 15 phút (trả về HTTP 429 DDOS_TEMP_BANNED) và ghi nhận sự kiện bất thường.
+      • apiRateLimiter: giới hạn chung 80 req/phút trên /api.
+      • authRateLimiter tại backend-api/src/routes/auth.routes.js: giới hạn chặt 20 req/phút cho /register, /login,
+      /verify-login-otp, /request-otp, /social/google.
+      • Admin có thể xem danh sách IP/thiết bị đang bị chặn & log DDoS/Rate-limit qua GET
+      /api/admin/users/security/system-logs và gỡ chặn qua POST /api/admin/users/security/unban
+      (backend-api/src/controllers/admin/adminUserController.js).
+
+
+  2. Phát hiện đăng nhập bất thường & Cảnh báo cho người dùng
+
+  • backend-api/src/services/securityService.js & backend-api/src/controllers/authController.js:
+      • detectLoginAnomaly: đối chiếu IP & thiết bị (x-device-name / User-Agent) với lịch sử đăng nhập thành công gần
+      nhất; nếu phát hiện thiết bị lạ hoặc IP mới sẽ trả về securityAlert ngay khi đăng nhập và hiện popup cảnh báo
+      trên mobile-app/src/screens/LoginScreen.js.
+      • GET /api/auth/security/alerts: tổng hợp cảnh báo (số lần sai mật khẩu gần đây, nhiều IP/thiết bị, chưa bật
+      2FA, mật khẩu quá 90 ngày) để hiển thị trong mục Bảo mật & Mật khẩu.
+
+
+  3. Quản lý thiết bị & Phiên đăng nhập
+
+  • Backend (backend-api/src/controllers/authController.js, backend-api/src/middlewares/auth.js):
+      • GET /api/auth/sessions: xem các phiên đang hoạt động (tên thiết bị, IP, thời gian, đánh dấu isCurrent, không
+      trả raw token).
+      • DELETE /api/auth/sessions/:tokenId: đăng xuất/thu hồi 1 thiết bị lạ.
+      • POST /api/auth/sessions/revoke-others: đăng xuất tất cả thiết bị khác.
+  • Mobile (mobile-app/src/services/client.js, mobile-app/src/services/authApi.js,
+  mobile-app/src/components/AccountSecurityModal.js):
+      • Client tự gửi header x-device-name (ví dụ ANDROID (...) / IOS (...)).
+      • Modal Bảo mật & Mật khẩu hiển thị thêm 2 mục: Cảnh báo hoạt động bất thường và Thiết bị & Phiên đăng nhập
+      (cho phép bấm đăng xuất từng máy lạ hoặc đăng xuất tất cả máy khác).
+
+-----
+
+  1. Mobile App (mobile-app/src/services/client.js):
+      • Tự sinh và lưu cố định mã thiết bị x-device-id trong AsyncStorage (auth.deviceId) rồi đính kèm vào mọi
+      request (request và authRequest).
+  2. Backend Rate Limiter & DDoS (backend-api/src/middlewares/rateLimiter.js, backend-api/server.js):
+      • Thứ tự ưu tiên khóa: dev:<x-device-id> và pip:<private-ip> (dải 10.x, 172.16-31.x, 192.168.x, 127.0.0.1 hoặc
+      header x-private-ip), không tạo key ip:<public-ip>.
+      • Nếu 2 người bắt chung Wi-Fi (cùng public IP) mà 1 máy flood >= 100 req/phút, chỉ máy đó (dev:... / pip:...)
+      bị chặn 15 phút, người còn lại dùng bình thường.
+      • Trường hợp request thô từ script/bot không có x-device-id và không có private IP thì sẽ giới hạn theo
+      client:<publicIp>:<userAgent>.

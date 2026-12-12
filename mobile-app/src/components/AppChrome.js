@@ -103,6 +103,7 @@ export function AppAccountMenu({
   onAchievementPress,
   onMealPlanPress,
   onPreferencesPress,
+  onSecurityPress,
 }) {
   const displayName = user?.fullName || user?.name || 'Người dùng';
   const displayEmail = user?.email || 'user@nutrichef.app';
@@ -164,6 +165,23 @@ export function AppAccountMenu({
                 <Feather name="award" size={18} color={COLORS.primary} />
               </View>
               <Text style={styles.menuText}>Thành tựu</Text>
+            </Pressable>
+          ) : null}
+
+          {onSecurityPress ? (
+            <Pressable
+              style={styles.menuRow}
+              onPress={() => {
+                onClose();
+                requestAnimationFrame(() => {
+                  onSecurityPress?.();
+                });
+              }}
+            >
+              <View style={styles.menuIconWrap}>
+                <Feather name="shield" size={18} color={COLORS.primary} />
+              </View>
+              <Text style={styles.menuText}>Bảo mật & Mật khẩu</Text>
             </Pressable>
           ) : null}
 

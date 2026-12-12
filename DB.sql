@@ -4,7 +4,10 @@
 -- =======================================================
 DROP TABLE IF EXISTS
     message_queue_log,
+    system_security_log,
+    security_ban,
     login_history,
+    otp_verification,
     audit_log,
     recommendation_log,
     user_preference,
@@ -53,8 +56,14 @@ create table app_user(
 --    END
 --) stored,
 	create_at timestamp default current_timestamp,
-	deleted_at timestamp default null
-	
+	deleted_at timestamp default null,
+	equipped_title varchar(100),
+	failed_login_attempts int default 0,
+	last_failed_login_at timestamp default null,
+	locked_at timestamp default null,
+	locked_reason text default null,
+	password_updated_at timestamp default current_timestamp,
+	two_factor_enabled boolean default false
 );
 create table role (
 	role_id serial primary key, 
@@ -382,4 +391,51 @@ CREATE TABLE IF NOT EXISTS meal_plan_item (
     note VARCHAR(255),
     is_cooked BOOLEAN DEFAULT FALSE,
     cooked_at TIMESTAMP
+);
+
+-- Account security: login history & OTP verification
+CREATE TABLE IF NOT EXISTS login_history (
+    history_id SERIAL PRIMARY KEY,
+    user_id INT REFERENCES app_user(user_id) ON DELETE CASCADE,
+    email VARCHAR(100),
+    ip_address VARCHAR(50),
+    device_info VARCHAR(150),
+    is_success BOOLEAN DEFAULT FALSE,
+    failure_reason VARCHAR(255),
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS otp_verification (
+    otp_id SERIAL PRIMARY KEY,
+    user_id INT NOT NULL REFERENCES app_user(user_id) ON DELETE CASCADE,
+    purpose VARCHAR(30) NOT NULL,
+    code_hash VARCHAR(255) NOT NULL,
+    expires_at TIMESTAMP NOT NULL,
+    attempts INT DEFAULT 0,
+    is_used BOOLEAN DEFAULT FALSE,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- DDoS / Rate limit device & private IP ban tracking
+CREATE TABLE IF NOT EXISTS security_ban (
+    ban_id SERIAL PRIMARY KEY,
+    client_key VARCHAR(150) UNIQUE NOT NULL,
+    ip_address VARCHAR(50),
+    device_info VARCHAR(150),
+    reason TEXT,
+    request_count INT DEFAULT 0,
+    banned_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    expires_at TIMESTAMP NOT NULL,
+    is_active BOOLEAN DEFAULT TRUE
+);
+
+-- System-wide security anomaly logs (DDoS / Rate limit events)
+CREATE TABLE IF NOT EXISTS system_security_log (
+    log_id SERIAL PRIMARY KEY,
+    event_type VARCHAR(50) NOT NULL,
+    ip_address VARCHAR(50),
+    device_info VARCHAR(150),
+    path VARCHAR(255),
+    detail TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );

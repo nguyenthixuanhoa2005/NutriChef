@@ -6,7 +6,103 @@ const { prisma } = require('../config/db');
 const AppError = require('../errors/AppError');
 const { issueTokenPair, verifyPassword } = require('../middlewares/auth');
 const { sanitizeUser, getUserRoles, ensureUserRoleAssigned } = require('../services/authService');
-const { LOGIN_EMAIL_REGEX, LOGIN_PASSWORD_POLICY_REGEX, requireBodyField } = require('../utils/recipeUtils');
+const { ensureAuthSecurityReady } = require('../services/dbSetupService');
+const {
+    getClientIp,
+    extractDeviceName,
+    detectLoginAnomaly,
+    getUserSecurityAlerts,
+} = require('../services/securityService');
+const { LOGIN_EMAIL_REGEX, validateStrongPassword, requireBodyField } = require('../utils/recipeUtils');
+
+const MAX_FAILED_LOGIN_ATTEMPTS = 10;
+const WARNING_THRESHOLD = 5;
+const OTP_EXPIRES_MS = 5 * 60 * 1000;
+
+const isBcryptHash = (hash) => {
+    const str = String(hash || '');
+    return str.startsWith('$2a$') || str.startsWith('$2b$');
+};
+
+const recordLoginHistory = async ({ userId = null, email = null, req, isSuccess = false, failureReason = null }) => {
+    try {
+        await prisma.login_history.create({
+            data: {
+                user_id: userId ? Number(userId) : null,
+                email: email ? String(email).slice(0, 100) : null,
+                ip_address: getClientIp(req),
+                device_info: extractDeviceName(req).slice(0, 150),
+                is_success: Boolean(isSuccess),
+                failure_reason: failureReason ? String(failureReason).slice(0, 255) : null,
+            },
+        });
+    } catch (e) {
+        console.error('Failed to record login history:', e.message);
+    }
+};
+
+const createOtpForUser = async (userId, purpose) => {
+    const otpCode = String(Math.floor(100000 + Math.random() * 900000));
+    const codeHash = await bcrypt.hash(otpCode, 8);
+    const expiresAt = new Date(Date.now() + OTP_EXPIRES_MS);
+
+    await prisma.otp_verification.updateMany({
+        where: { user_id: Number(userId), purpose, is_used: false },
+        data: { is_used: true },
+    });
+
+    await prisma.otp_verification.create({
+        data: {
+            user_id: Number(userId),
+            purpose,
+            code_hash: codeHash,
+            expires_at: expiresAt,
+            attempts: 0,
+            is_used: false,
+        },
+    });
+
+    return { otpCode, expiresInSeconds: Math.floor(OTP_EXPIRES_MS / 1000) };
+};
+
+const verifyOtpForUser = async (userId, purpose, otpInput) => {
+    const normalizedOtp = String(otpInput || '').trim();
+    if (!/^\d{6}$/.test(normalizedOtp)) {
+        throw new AppError('Mã OTP phải gồm đúng 6 chữ số.', 400);
+    }
+
+    const row = await prisma.otp_verification.findFirst({
+        where: {
+            user_id: Number(userId),
+            purpose,
+            is_used: false,
+            expires_at: { gt: new Date() },
+        },
+        orderBy: { created_at: 'desc' },
+    });
+
+    if (!row) {
+        throw new AppError('Mã OTP không tồn tại hoặc đã hết hạn. Vui lòng gửi lại mã mới.', 400);
+    }
+
+    if ((row.attempts || 0) >= 5) {
+        throw new AppError('Bạn đã nhập sai mã OTP quá 5 lần. Vui lòng yêu cầu mã mới.', 400);
+    }
+
+    const matches = await bcrypt.compare(normalizedOtp, row.code_hash);
+    if (!matches) {
+        await prisma.otp_verification.update({
+            where: { otp_id: row.otp_id },
+            data: { attempts: (row.attempts || 0) + 1 },
+        });
+        throw new AppError('Mã OTP không chính xác.', 400);
+    }
+
+    await prisma.otp_verification.update({
+        where: { otp_id: row.otp_id },
+        data: { is_used: true },
+    });
+};
 
 // POST /api/auth/register
 const register = async (req, res) => {
@@ -23,9 +119,12 @@ const register = async (req, res) => {
         throw new AppError('Email không hợp lệ', 400);
     }
 
-    if (!LOGIN_PASSWORD_POLICY_REGEX.test(plainPassword)) {
-        throw new AppError('Mật khẩu phải có ít nhất 6 ký tự, gồm 1 chữ hoa, 1 chữ số và 1 ký tự đặc biệt', 400);
+    const pwCheck = validateStrongPassword(plainPassword);
+    if (!pwCheck.valid) {
+        throw new AppError(pwCheck.message, 400);
     }
+
+    await ensureAuthSecurityReady();
 
     try {
         const newUserId = await prisma.$transaction(async (tx) => {
@@ -50,6 +149,9 @@ const register = async (req, res) => {
                     password_hash: hashedPassword,
                     full_name: fullName,
                     status: 'ACTIVE',
+                    password_updated_at: new Date(),
+                    failed_login_attempts: 0,
+                    two_factor_enabled: false,
                 },
                 select: { user_id: true },
             });
@@ -107,6 +209,8 @@ const register = async (req, res) => {
 // POST /api/auth/login
 const login = async (req, res) => {
     try {
+        await ensureAuthSecurityReady();
+
         const { email, password } = req.body || {};
 
         requireBodyField(email, 'Email và mật khẩu là bắt buộc');
@@ -122,13 +226,6 @@ const login = async (req, res) => {
             });
         }
 
-        if (!LOGIN_PASSWORD_POLICY_REGEX.test(plainPassword)) {
-            return res.status(400).json({
-                status: 'error',
-                message: 'Mật khẩu phải có ít nhất 6 ký tự, gồm 1 chữ hoa, 1 chữ số và 1 ký tự đặc biệt',
-            });
-        }
-
         const user = await prisma.app_user.findFirst({
             where: {
                 email: { equals: normalizedEmail, mode: 'insensitive' },
@@ -141,31 +238,172 @@ const login = async (req, res) => {
                 avatar_url: true,
                 status: true,
                 equipped_title: true,
+                failed_login_attempts: true,
+                locked_reason: true,
+                password_updated_at: true,
+                create_at: true,
+                two_factor_enabled: true,
                 deleted_at: true,
             },
         });
 
-        if (!user || user.deleted_at || user.status !== 'ACTIVE') {
-            return res.status(401).json({
-                status: 'error',
-                message: 'Tài khoản không tồn tại hoặc đã bị khóa',
+        if (!user || user.deleted_at) {
+            await recordLoginHistory({
+                userId: null,
+                email: normalizedEmail,
+                req,
+                isSuccess: false,
+                failureReason: 'Tài khoản không tồn tại',
             });
-        }
-
-        const passwordValid = await verifyPassword(plainPassword, user.password_hash);
-        if (!passwordValid) {
             return res.status(401).json({
                 status: 'error',
                 message: 'Sai email hoặc mật khẩu',
             });
         }
 
-        const tokens = await issueTokenPair(user, req);
+        if (user.status === 'BLOCKED') {
+            await recordLoginHistory({
+                userId: user.user_id,
+                email: normalizedEmail,
+                req,
+                isSuccess: false,
+                failureReason: 'Cố đăng nhập vào tài khoản đang bị khóa',
+            });
+            return res.status(423).json({
+                status: 'error',
+                accountLocked: true,
+                message: user.locked_reason || 'Tài khoản đã bị khóa. Vui lòng liên hệ quản trị viên để mở khóa.',
+            });
+        }
 
+        if (user.status !== 'ACTIVE') {
+            return res.status(401).json({
+                status: 'error',
+                message: 'Tài khoản hiện không hoạt động',
+            });
+        }
+
+        const passwordValid = await verifyPassword(plainPassword, user.password_hash);
+        if (!passwordValid) {
+            const nextAttempts = (user.failed_login_attempts || 0) + 1;
+            const remaining = Math.max(0, MAX_FAILED_LOGIN_ATTEMPTS - nextAttempts);
+
+            if (nextAttempts >= MAX_FAILED_LOGIN_ATTEMPTS) {
+                await prisma.app_user.update({
+                    where: { user_id: user.user_id },
+                    data: {
+                        failed_login_attempts: nextAttempts,
+                        last_failed_login_at: new Date(),
+                        status: 'BLOCKED',
+                        locked_at: new Date(),
+                        locked_reason: 'Đăng nhập sai mật khẩu quá 10 lần liên tiếp',
+                    },
+                });
+                await prisma.refresh_token.updateMany({
+                    where: { user_id: user.user_id, is_revoked: false },
+                    data: { is_revoked: true },
+                });
+                await recordLoginHistory({
+                    userId: user.user_id,
+                    email: normalizedEmail,
+                    req,
+                    isSuccess: false,
+                    failureReason: 'Sai mật khẩu lần 10 - Tự động khóa tài khoản',
+                });
+                return res.status(423).json({
+                    status: 'error',
+                    accountLocked: true,
+                    failedAttempts: nextAttempts,
+                    remainingAttempts: 0,
+                    message: 'Bạn đã nhập sai mật khẩu 10 lần liên tiếp. Tài khoản đã bị khóa! Vui lòng liên hệ quản trị viên để mở khóa.',
+                });
+            }
+
+            await prisma.app_user.update({
+                where: { user_id: user.user_id },
+                data: {
+                    failed_login_attempts: nextAttempts,
+                    last_failed_login_at: new Date(),
+                },
+            });
+            await recordLoginHistory({
+                userId: user.user_id,
+                email: normalizedEmail,
+                req,
+                isSuccess: false,
+                failureReason: `Sai mật khẩu (lần ${nextAttempts}/${MAX_FAILED_LOGIN_ATTEMPTS})`,
+            });
+
+            const warnText = nextAttempts >= WARNING_THRESHOLD
+                ? ` Cảnh báo: Bạn còn ${remaining} lần thử trước khi tài khoản bị khóa!`
+                : '';
+
+            return res.status(401).json({
+                status: 'error',
+                failedAttempts: nextAttempts,
+                remainingAttempts: remaining,
+                message: `Sai email hoặc mật khẩu.${warnText}`,
+            });
+        }
+
+        // Auto-hash legacy plaintext password on successful login
+        const updateData = {};
+        if (!isBcryptHash(user.password_hash)) {
+            updateData.password_hash = await bcrypt.hash(plainPassword, 10);
+            updateData.password_updated_at = new Date();
+            user.password_updated_at = updateData.password_updated_at;
+        }
+        if ((user.failed_login_attempts || 0) > 0) {
+            updateData.failed_login_attempts = 0;
+            updateData.last_failed_login_at = null;
+        }
+        if (Object.keys(updateData).length > 0) {
+            await prisma.app_user.update({
+                where: { user_id: user.user_id },
+                data: updateData,
+            });
+        }
+
+        // O2Auth / 2FA OTP check if enabled
+        if (user.two_factor_enabled) {
+            const { otpCode, expiresInSeconds } = await createOtpForUser(user.user_id, 'LOGIN_2FA');
+            await recordLoginHistory({
+                userId: user.user_id,
+                email: normalizedEmail,
+                req,
+                isSuccess: true,
+                failureReason: 'Chờ xác thực OTP 2FA',
+            });
+            return res.json({
+                status: 'otp_required',
+                requiresOtp: true,
+                email: user.email,
+                expiresInSeconds,
+                message: 'Tài khoản đang bật xác thực 2 bước (OTP). Vui lòng nhập mã OTP 6 số để đăng nhập.',
+                devOtp: otpCode,
+            });
+        }
+
+        const anomaly = await detectLoginAnomaly({
+            userId: user.user_id,
+            ipAddress: getClientIp(req),
+            deviceInfo: extractDeviceName(req),
+        });
+
+        await recordLoginHistory({
+            userId: user.user_id,
+            email: normalizedEmail,
+            req,
+            isSuccess: true,
+            failureReason: null,
+        });
+
+        const tokens = await issueTokenPair(user, req);
         const roles = await getUserRoles(user.user_id);
         return res.json({
             status: 'success',
             user: sanitizeUser(user, roles),
+            ...(anomaly.isAnomalous ? { securityAlert: anomaly.alertMessage } : {}),
             ...tokens,
         });
     } catch (error) {
@@ -251,6 +489,9 @@ const refresh = async (req, res) => {
                       avatar_url: true,
                       status: true,
                       equipped_title: true,
+                      two_factor_enabled: true,
+                      password_updated_at: true,
+                      create_at: true,
                       deleted_at: true,
                   },
               })
@@ -473,4 +714,261 @@ const getMe = async (req, res) => {
     }
 };
 
-module.exports = { register, login, refresh, logout, socialGoogle, getMe };
+// POST /api/auth/verify-login-otp
+const verifyLoginOtp = async (req, res) => {
+    await ensureAuthSecurityReady();
+    const { email, otp } = req.body || {};
+    const normalizedEmail = String(email || '').trim().toLowerCase();
+    if (!normalizedEmail || !otp) {
+        throw new AppError('Vui lòng nhập email và mã OTP.', 400);
+    }
+
+    const user = await prisma.app_user.findFirst({
+        where: { email: { equals: normalizedEmail, mode: 'insensitive' } },
+        select: {
+            user_id: true,
+            email: true,
+            full_name: true,
+            avatar_url: true,
+            status: true,
+            equipped_title: true,
+            two_factor_enabled: true,
+            password_updated_at: true,
+            create_at: true,
+            deleted_at: true,
+        },
+    });
+
+    if (!user || user.deleted_at || user.status !== 'ACTIVE') {
+        throw new AppError('Tài khoản không tồn tại hoặc đã bị khóa.', 401);
+    }
+
+    await verifyOtpForUser(user.user_id, 'LOGIN_2FA', otp);
+    const anomaly = await detectLoginAnomaly({
+        userId: user.user_id,
+        ipAddress: getClientIp(req),
+        deviceInfo: extractDeviceName(req),
+    });
+    await recordLoginHistory({
+        userId: user.user_id,
+        email: normalizedEmail,
+        req,
+        isSuccess: true,
+        failureReason: null,
+    });
+
+    const tokens = await issueTokenPair(user, req);
+    const roles = await getUserRoles(user.user_id);
+    return res.json({
+        status: 'success',
+        user: sanitizeUser(user, roles),
+        ...(anomaly.isAnomalous ? { securityAlert: anomaly.alertMessage } : {}),
+        ...tokens,
+    });
+};
+
+// POST /api/auth/request-otp
+const requestOtp = async (req, res) => {
+    await ensureAuthSecurityReady();
+    const purpose = String(req.body?.purpose || 'CHANGE_PASSWORD').trim().toUpperCase();
+    const allowedPurposes = ['CHANGE_PASSWORD', 'ENABLE_2FA', 'DISABLE_2FA'];
+    if (!allowedPurposes.includes(purpose)) {
+        throw new AppError('Mục đích OTP không hợp lệ.', 400);
+    }
+
+    const { otpCode, expiresInSeconds } = await createOtpForUser(req.authUser.user_id, purpose);
+    return res.json({
+        status: 'success',
+        purpose,
+        expiresInSeconds,
+        message: 'Đã tạo mã OTP xác thực (hiệu lực 5 phút).',
+        devOtp: otpCode,
+    });
+};
+
+// POST /api/auth/change-password
+const changePassword = async (req, res) => {
+    await ensureAuthSecurityReady();
+    const { currentPassword, newPassword, otp } = req.body || {};
+
+    if (!currentPassword || !newPassword || !otp) {
+        throw new AppError('Vui lòng nhập đầy đủ mật khẩu hiện tại, mật khẩu mới và mã OTP.', 400);
+    }
+
+    const validCurrent = await verifyPassword(String(currentPassword), req.authUser.password_hash);
+    if (!validCurrent) {
+        throw new AppError('Mật khẩu hiện tại không đúng.', 400);
+    }
+
+    if (String(currentPassword) === String(newPassword)) {
+        throw new AppError('Mật khẩu mới phải khác mật khẩu hiện tại.', 400);
+    }
+
+    const pwCheck = validateStrongPassword(String(newPassword));
+    if (!pwCheck.valid) {
+        throw new AppError(pwCheck.message, 400);
+    }
+
+    await verifyOtpForUser(req.authUser.user_id, 'CHANGE_PASSWORD', otp);
+
+    const hashedPassword = await bcrypt.hash(String(newPassword), 10);
+    const now = new Date();
+    await prisma.app_user.update({
+        where: { user_id: req.authUser.user_id },
+        data: {
+            password_hash: hashedPassword,
+            password_updated_at: now,
+        },
+    });
+
+    return res.json({
+        status: 'success',
+        message: 'Đổi mật khẩu thành công!',
+        passwordUpdatedAt: now,
+    });
+};
+
+// PATCH /api/auth/security/2fa
+const toggleTwoFactor = async (req, res) => {
+    await ensureAuthSecurityReady();
+    const enabled = Boolean(req.body?.enabled);
+    const otp = req.body?.otp;
+
+    if (!otp) {
+        throw new AppError('Vui lòng nhập mã OTP để xác nhận thay đổi bảo mật 2 lớp.', 400);
+    }
+
+    await verifyOtpForUser(req.authUser.user_id, enabled ? 'ENABLE_2FA' : 'DISABLE_2FA', otp);
+
+    const updated = await prisma.app_user.update({
+        where: { user_id: req.authUser.user_id },
+        data: { two_factor_enabled: enabled },
+        select: {
+            user_id: true,
+            email: true,
+            full_name: true,
+            avatar_url: true,
+            status: true,
+            equipped_title: true,
+            two_factor_enabled: true,
+            password_updated_at: true,
+            create_at: true,
+        },
+    });
+
+    const roles = await getUserRoles(req.authUser.user_id);
+    return res.json({
+        status: 'success',
+        message: enabled ? 'Đã bật xác thực 2 bước (O2Auth / OTP).' : 'Đã tắt xác thực 2 bước.',
+        user: sanitizeUser(updated, roles),
+    });
+};
+
+// GET /api/auth/sessions
+const getActiveSessions = async (req, res) => {
+    const currentRefreshToken = String(req.headers['x-refresh-token'] || req.query?.currentRefreshToken || '').trim();
+    const rows = await prisma.refresh_token.findMany({
+        where: {
+            user_id: req.authUser.user_id,
+            is_revoked: false,
+            expired_at: { gt: new Date() },
+        },
+        orderBy: { create_at: 'desc' },
+        select: {
+            token_id: true,
+            token: true,
+            device_info: true,
+            ip_address: true,
+            create_at: true,
+            expired_at: true,
+        },
+    });
+
+    const sessions = rows.map((row) => ({
+        tokenId: row.token_id,
+        deviceInfo: row.device_info || 'Thiết bị không xác định',
+        ipAddress: row.ip_address || '--',
+        createdAt: row.create_at,
+        expiresAt: row.expired_at,
+        isCurrent: Boolean(currentRefreshToken && row.token === currentRefreshToken),
+    }));
+
+    return res.json({
+        status: 'success',
+        sessions,
+    });
+};
+
+// DELETE /api/auth/sessions/:tokenId
+const revokeSession = async (req, res) => {
+    const tokenId = Number(req.params.tokenId);
+    if (!Number.isInteger(tokenId) || tokenId <= 0) {
+        throw new AppError('ID phiên đăng nhập không hợp lệ.', 400);
+    }
+
+    const updated = await prisma.refresh_token.updateMany({
+        where: {
+            token_id: tokenId,
+            user_id: req.authUser.user_id,
+            is_revoked: false,
+        },
+        data: { is_revoked: true },
+    });
+
+    if (updated.count === 0) {
+        throw new AppError('Phiên đăng nhập không tồn tại hoặc đã bị thu hồi.', 404);
+    }
+
+    return res.json({
+        status: 'success',
+        message: 'Đã đăng xuất thiết bị này thành công.',
+    });
+};
+
+// POST /api/auth/sessions/revoke-others
+const revokeOtherSessions = async (req, res) => {
+    const currentRefreshToken = String(req.body?.currentRefreshToken || req.headers['x-refresh-token'] || '').trim();
+    const whereClause = {
+        user_id: req.authUser.user_id,
+        is_revoked: false,
+        ...(currentRefreshToken ? { NOT: { token: currentRefreshToken } } : {}),
+    };
+
+    const result = await prisma.refresh_token.updateMany({
+        where: whereClause,
+        data: { is_revoked: true },
+    });
+
+    return res.json({
+        status: 'success',
+        revokedCount: result.count,
+        message: `Đã đăng xuất ${result.count} thiết bị khác.`,
+    });
+};
+
+// GET /api/auth/security/alerts
+const getSecurityAlerts = async (req, res) => {
+    await ensureAuthSecurityReady();
+    const data = await getUserSecurityAlerts(req.authUser.user_id);
+    return res.json({
+        status: 'success',
+        ...data,
+    });
+};
+
+module.exports = {
+    register,
+    login,
+    verifyLoginOtp,
+    requestOtp,
+    changePassword,
+    toggleTwoFactor,
+    getActiveSessions,
+    revokeSession,
+    revokeOtherSessions,
+    getSecurityAlerts,
+    refresh,
+    logout,
+    socialGoogle,
+    getMe,
+};

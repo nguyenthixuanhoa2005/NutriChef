@@ -31,6 +31,13 @@ import {
 } from '../root';
 import { getFriendlyErrorMessage } from '../utils/errorMessages';
 import YouTubeStepPlayer from '../components/YouTubeStepPlayer';
+import {
+  getPrepListKey,
+  getShoppingListKey,
+  getTodayIso,
+  notifyShoppingSync,
+  subscribeShoppingSync,
+} from '../utils/shoppingListStorage';
 
 const MAX_RECIPE_CACHE = 12;
 const USE_NATIVE_DRIVER = Platform.OS !== 'web';
@@ -49,8 +56,6 @@ const setBoundedCache = (map, key, value) => {
   }
 };
 
-const getShoppingListKey = (userId) => `nutrichef_shopping_list_${userId || 'guest'}`;
-const getPrepListKey = (userId) => `nutrichef_prep_status_${userId || 'guest'}`;
 const getCompletedStepsKey = (userId) => `nutrichef_recipe_steps_${userId || 'guest'}`;
 
 const RELAXING_MUSIC_LIST = [
@@ -456,6 +461,13 @@ export default function RecipeDetailScreen({
   }, [fetchRecipeDetail, loadCompletedSteps, loadPrepStatus, loadShoppingListForSync]);
 
   useEffect(() => {
+    return subscribeShoppingSync(() => {
+      loadShoppingListForSync();
+      loadPrepStatus();
+    });
+  }, [loadPrepStatus, loadShoppingListForSync]);
+
+  useEffect(() => {
     const justFocused = isActive && !wasActiveRef.current;
     wasActiveRef.current = isActive;
 
@@ -477,29 +489,45 @@ export default function RecipeDetailScreen({
   const ingredients = useMemo(() => safeArray(recipe?.ingredients_json), [recipe]);
   const steps = useMemo(() => safeArray(recipe?.steps_json), [recipe]);
 
+  const matchesCurrentRecipeCartItem = useCallback(
+    (cartItem, lowerName) => {
+      if (String(cartItem?.name || '').trim().toLowerCase() !== lowerName) return false;
+      if (cartItem?.recipeId == null) return true;
+      return Number(cartItem.recipeId) === Number(recipe?.recipe_id || recipeId);
+    },
+    [recipe?.recipe_id, recipeId]
+  );
+
   const isIngredientBought = useCallback(
     (ingName) => {
       const lower = String(ingName || '').trim().toLowerCase();
       return shoppingList.some(
-        (cartItem) => String(cartItem?.name || '').trim().toLowerCase() === lower && cartItem.checked
+        (cartItem) => matchesCurrentRecipeCartItem(cartItem, lower) && cartItem.checked
       );
     },
-    [shoppingList]
+    [matchesCurrentRecipeCartItem, shoppingList]
   );
 
   const isIngredientInCart = useCallback(
     (ingName) => {
       const lower = String(ingName || '').trim().toLowerCase();
-      return shoppingList.some(
-        (cartItem) => String(cartItem?.name || '').trim().toLowerCase() === lower
-      );
+      return shoppingList.some((cartItem) => matchesCurrentRecipeCartItem(cartItem, lower));
     },
-    [shoppingList]
+    [matchesCurrentRecipeCartItem, shoppingList]
   );
 
   const isIngredientReady = useCallback(
-    (ingName) => Boolean(localIngredientStatus[ingName] || isIngredientBought(ingName)),
-    [isIngredientBought, localIngredientStatus]
+    (ingName) => {
+      const lower = String(ingName || '').trim().toLowerCase();
+      const cartMatches = shoppingList.filter((cartItem) =>
+        matchesCurrentRecipeCartItem(cartItem, lower)
+      );
+      if (cartMatches.length > 0) {
+        return cartMatches.some((cartItem) => Boolean(cartItem.checked));
+      }
+      return Boolean(localIngredientStatus[ingName]);
+    },
+    [localIngredientStatus, matchesCurrentRecipeCartItem, shoppingList]
   );
 
   const readyIngredientsCount = useMemo(
@@ -844,12 +872,14 @@ export default function RecipeDetailScreen({
         recipeTitle,
         qty: qty || '',
         unit: unit || '',
+        targetDate: getTodayIso(),
         checked: false,
       };
 
       const nextList = [newItem, ...list];
       await AsyncStorage.setItem(storageKey, JSON.stringify(nextList));
       setShoppingList(nextList);
+      notifyShoppingSync();
       Alert.alert('Đã thêm vào giỏ', `Đã thêm "${ingredientName}" vào danh sách đi chợ.`);
     } catch (e) {
       console.error('Failed to add to shopping list', e);
@@ -881,6 +911,7 @@ export default function RecipeDetailScreen({
         return;
       }
 
+      const today = getTodayIso();
       const appended = missingItems.map((ing, idx) => ({
         id: `${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
         name: ing.name,
@@ -888,12 +919,14 @@ export default function RecipeDetailScreen({
         recipeTitle: recipe?.title || 'Công thức',
         qty: ing.qty || '',
         unit: ing.unit || '',
+        targetDate: today,
         checked: false,
       }));
 
       const nextList = [...appended, ...list];
       await AsyncStorage.setItem(storageKey, JSON.stringify(nextList));
       setShoppingList(nextList);
+      notifyShoppingSync();
       Alert.alert(
         'Đã thêm vào giỏ',
         `Đã thêm ${missingItems.length} nguyên liệu còn thiếu vào giỏ đi chợ.`
@@ -910,16 +943,16 @@ export default function RecipeDetailScreen({
       [ingName]: nextReady,
     };
     setLocalIngredientStatus(nextStatus);
-    savePrepStatus(nextStatus);
+    await savePrepStatus(nextStatus);
 
     const lower = String(ingName || '').trim().toLowerCase();
-    const hasMatchInCart = shoppingList.some(
-      (cartItem) => String(cartItem?.name || '').trim().toLowerCase() === lower
+    const hasMatchInCart = shoppingList.some((cartItem) =>
+      matchesCurrentRecipeCartItem(cartItem, lower)
     );
 
     if (hasMatchInCart) {
       const updatedList = shoppingList.map((cartItem) =>
-        String(cartItem?.name || '').trim().toLowerCase() === lower
+        matchesCurrentRecipeCartItem(cartItem, lower)
           ? { ...cartItem, checked: nextReady }
           : cartItem
       );
@@ -930,6 +963,45 @@ export default function RecipeDetailScreen({
         console.error('Failed to sync shopping item status', e);
       }
     }
+    notifyShoppingSync();
+  };
+
+  const handleToggleAllIngredients = async () => {
+    if (ingredients.length === 0) return;
+    const nextReady = !allIngredientsReady;
+
+    const nextStatus = { ...localIngredientStatus };
+    const nameSet = new Set();
+    ingredients.forEach((item, index) => {
+      const name = item?.name || `Nguyên liệu ${index + 1}`;
+      nextStatus[name] = nextReady;
+      nameSet.add(String(name).trim().toLowerCase());
+    });
+
+    setLocalIngredientStatus(nextStatus);
+    await savePrepStatus(nextStatus);
+
+    const hasAnyMatch = shoppingList.some((cartItem) => {
+      const lower = String(cartItem?.name || '').trim().toLowerCase();
+      return nameSet.has(lower) && matchesCurrentRecipeCartItem(cartItem, lower);
+    });
+
+    if (hasAnyMatch) {
+      const updatedList = shoppingList.map((cartItem) => {
+        const lower = String(cartItem?.name || '').trim().toLowerCase();
+        return nameSet.has(lower) && matchesCurrentRecipeCartItem(cartItem, lower)
+          ? { ...cartItem, checked: nextReady }
+          : cartItem;
+      });
+      setShoppingList(updatedList);
+      try {
+        await AsyncStorage.setItem(getShoppingListKey(user?.userId), JSON.stringify(updatedList));
+      } catch (e) {
+        console.error('Failed to batch sync shopping list', e);
+      }
+    }
+
+    notifyShoppingSync();
   };
 
   const toggleStepCompleted = (index) => {
@@ -1132,32 +1204,26 @@ export default function RecipeDetailScreen({
               </View>
             </View>
 
-            {/* Prominent Primary CTA: Always accessible Cooking Mode */}
-            <View style={styles.heroActionGroup}>
-              <Pressable
-                style={[styles.primaryCookCta, steps.length === 0 && styles.disabledButton]}
-                onPress={() => {
-                  if (steps.length === 0) {
-                    Alert.alert('Chưa có bước nấu', 'Công thức này chưa cập nhật các bước thực hiện.');
-                    return;
-                  }
-                  startCooking(0);
-                }}
-              >
-                <View style={styles.primaryCookCtaIcon}>
-                  <MaterialCommunityIcons name="play" size={20} color={COLORS.primary} />
-                </View>
-                <View style={styles.primaryCookCtaTexts}>
-                  <Text style={styles.primaryCookCtaTitle}>Bắt đầu chế độ nấu từng bước</Text>
-                  <Text style={styles.primaryCookCtaSub}>
-                    {ingredients.length > 0 && !allIngredientsReady
-                      ? `Cần tích đủ nguyên liệu (${readyIngredientsCount}/${ingredients.length}) để bắt đầu`
-                      : `${steps.length} bước hướng dẫn · Hẹn giờ & nhạc nền thư giãn`}
-                  </Text>
-                </View>
-                <Feather name="chevron-right" size={20} color={COLORS.white} />
-              </Pressable>
-            </View>
+            {/* Prominent Primary CTA: Only shown when all ingredients are ready */}
+            {steps.length > 0 && (allIngredientsReady || ingredients.length === 0) ? (
+              <View style={styles.heroActionGroup}>
+                <Pressable
+                  style={styles.primaryCookCta}
+                  onPress={() => startCooking(0)}
+                >
+                  <View style={styles.primaryCookCtaIcon}>
+                    <MaterialCommunityIcons name="play" size={20} color={COLORS.primary} />
+                  </View>
+                  <View style={styles.primaryCookCtaTexts}>
+                    <Text style={styles.primaryCookCtaTitle}>Bắt đầu chế độ nấu từng bước</Text>
+                    <Text style={styles.primaryCookCtaSub}>
+                      {`${steps.length} bước hướng dẫn · Hẹn giờ & nhạc nền thư giãn`}
+                    </Text>
+                  </View>
+                  <Feather name="chevron-right" size={20} color={COLORS.white} />
+                </Pressable>
+              </View>
+            ) : null}
 
             {/* Quick Section Jump Tabs */}
             <View style={styles.anchorTabsRow}>
@@ -1224,32 +1290,56 @@ export default function RecipeDetailScreen({
               </View>
 
               {ingredients.length > 0 ? (
-                <View style={styles.ingredientActionsRow}>
-                  {!allIngredientsReady ? (
-                    <Pressable
-                      style={[styles.batchShoppingBtn, styles.batchShoppingBtnFlex]}
-                      onPress={handleAddAllMissingToShopping}
-                    >
-                      <Feather name="shopping-bag" size={14} color={COLORS.primaryDark} />
-                      <Text style={styles.batchShoppingBtnText} numberOfLines={1}>
-                        Thêm món thiếu vào giỏ
-                      </Text>
-                    </Pressable>
-                  ) : null}
-
-                  {typeof onNavigateShopping === 'function' ? (
-                    <Pressable
+                <View style={styles.ingredientActionsWrap}>
+                  <Pressable
+                    style={[
+                      styles.checkAllIngredientsBtn,
+                      allIngredientsReady && styles.checkAllIngredientsBtnDone,
+                    ]}
+                    onPress={handleToggleAllIngredients}
+                  >
+                    <MaterialCommunityIcons
+                      name={allIngredientsReady ? 'check-all' : 'checkbox-multiple-marked-outline'}
+                      size={16}
+                      color={allIngredientsReady ? COLORS.successDark : COLORS.white}
+                    />
+                    <Text
                       style={[
-                        styles.openShoppingBtn,
-                        allIngredientsReady && styles.openShoppingBtnFull,
+                        styles.checkAllIngredientsBtnText,
+                        allIngredientsReady && styles.checkAllIngredientsBtnTextDone,
                       ]}
-                      onPress={() => onNavigateShopping()}
                     >
-                      <Feather name="check-square" size={14} color={COLORS.infoDark} />
-                      <Text style={styles.openShoppingBtnText}>Mở giỏ đi chợ</Text>
-                      <Feather name="arrow-right" size={13} color={COLORS.infoDark} />
-                    </Pressable>
-                  ) : null}
+                      {allIngredientsReady ? 'Đã có hết nguyên liệu (Chạm để bỏ tích)' : 'Tích đã có hết nguyên liệu'}
+                    </Text>
+                  </Pressable>
+
+                  <View style={styles.ingredientActionsRow}>
+                    {!allIngredientsReady ? (
+                      <Pressable
+                        style={[styles.batchShoppingBtn, styles.batchShoppingBtnFlex]}
+                        onPress={handleAddAllMissingToShopping}
+                      >
+                        <Feather name="shopping-bag" size={14} color={COLORS.primaryDark} />
+                        <Text style={styles.batchShoppingBtnText} numberOfLines={1}>
+                          Thêm món thiếu vào giỏ
+                        </Text>
+                      </Pressable>
+                    ) : null}
+
+                    {typeof onNavigateShopping === 'function' ? (
+                      <Pressable
+                        style={[
+                          styles.openShoppingBtn,
+                          allIngredientsReady && styles.openShoppingBtnFull,
+                        ]}
+                        onPress={() => onNavigateShopping()}
+                      >
+                        <Feather name="check-square" size={14} color={COLORS.infoDark} />
+                        <Text style={styles.openShoppingBtnText}>Mở giỏ đi chợ</Text>
+                        <Feather name="arrow-right" size={13} color={COLORS.infoDark} />
+                      </Pressable>
+                    ) : null}
+                  </View>
                 </View>
               ) : null}
 
@@ -1532,9 +1622,18 @@ export default function RecipeDetailScreen({
               </Text>
             </View>
 
-            <Pressable style={styles.stickyCookBtn} onPress={() => startCooking(0)}>
+            <Pressable
+              style={[
+                styles.stickyCookBtn,
+                ingredients.length > 0 && !allIngredientsReady && styles.disabledButton,
+              ]}
+              disabled={ingredients.length > 0 && !allIngredientsReady}
+              onPress={() => startCooking(0)}
+            >
               <MaterialCommunityIcons name="fire" size={18} color={COLORS.white} />
-              <Text style={styles.stickyCookBtnText}>Bắt đầu nấu</Text>
+              <Text style={styles.stickyCookBtnText}>
+                {ingredients.length > 0 && !allIngredientsReady ? 'Chưa đủ NL' : 'Bắt đầu nấu'}
+              </Text>
             </Pressable>
           </View>
         ) : null}

@@ -9,6 +9,7 @@ let ingredientSoftDeleteReady = false;
 let recipeSubmissionTableReady = false;
 let achievementTablesReady = false;
 let mealPlanTablesReady = false;
+let authSecurityReady = false;
 
 const ensureIngredientSoftDeleteReady = async () => {
     if (ingredientSoftDeleteReady) {
@@ -192,6 +193,74 @@ const ensureMealPlanTablesReady = async () => {
     mealPlanTablesReady = true;
 };
 
+const ensureAuthSecurityReady = async () => {
+    if (authSecurityReady) return;
+
+    await prisma.$executeRawUnsafe(`
+        ALTER TABLE app_user
+        ADD COLUMN IF NOT EXISTS failed_login_attempts INT DEFAULT 0,
+        ADD COLUMN IF NOT EXISTS last_failed_login_at TIMESTAMP,
+        ADD COLUMN IF NOT EXISTS locked_at TIMESTAMP,
+        ADD COLUMN IF NOT EXISTS locked_reason TEXT,
+        ADD COLUMN IF NOT EXISTS password_updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        ADD COLUMN IF NOT EXISTS two_factor_enabled BOOLEAN DEFAULT FALSE
+    `);
+
+    await prisma.$executeRawUnsafe(`
+        CREATE TABLE IF NOT EXISTS login_history (
+            history_id SERIAL PRIMARY KEY,
+            user_id INT REFERENCES app_user(user_id) ON DELETE CASCADE,
+            email VARCHAR(100),
+            ip_address VARCHAR(50),
+            device_info VARCHAR(150),
+            is_success BOOLEAN DEFAULT FALSE,
+            failure_reason VARCHAR(255),
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    `);
+
+    await prisma.$executeRawUnsafe(`
+        CREATE TABLE IF NOT EXISTS otp_verification (
+            otp_id SERIAL PRIMARY KEY,
+            user_id INT NOT NULL REFERENCES app_user(user_id) ON DELETE CASCADE,
+            purpose VARCHAR(30) NOT NULL,
+            code_hash VARCHAR(255) NOT NULL,
+            expires_at TIMESTAMP NOT NULL,
+            attempts INT DEFAULT 0,
+            is_used BOOLEAN DEFAULT FALSE,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    `);
+
+    await prisma.$executeRawUnsafe(`
+        CREATE TABLE IF NOT EXISTS security_ban (
+            ban_id SERIAL PRIMARY KEY,
+            client_key VARCHAR(150) UNIQUE NOT NULL,
+            ip_address VARCHAR(50),
+            device_info VARCHAR(150),
+            reason TEXT,
+            request_count INT DEFAULT 0,
+            banned_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            expires_at TIMESTAMP NOT NULL,
+            is_active BOOLEAN DEFAULT TRUE
+        )
+    `);
+
+    await prisma.$executeRawUnsafe(`
+        CREATE TABLE IF NOT EXISTS system_security_log (
+            log_id SERIAL PRIMARY KEY,
+            event_type VARCHAR(50) NOT NULL,
+            ip_address VARCHAR(50),
+            device_info VARCHAR(150),
+            path VARCHAR(255),
+            detail TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    `);
+
+    authSecurityReady = true;
+};
+
 module.exports = {
     INGREDIENT_STATUS_ACTIVE,
     INGREDIENT_STATUS_HIDDEN,
@@ -199,4 +268,5 @@ module.exports = {
     ensureRecipeSubmissionTableReady,
     ensureAchievementTablesReady,
     ensureMealPlanTablesReady,
+    ensureAuthSecurityReady,
 };

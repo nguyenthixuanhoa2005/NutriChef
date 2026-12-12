@@ -9,12 +9,12 @@ import {
   loginWithEmail,
   loginWithGoogle,
   fetchCurrentUser,
+  verifyLoginOtp,
 } from '../services/authApi';
-import { AppButton, AppInput, AuthLayout, COLORS, THEME } from '../root';
+import { AppButton, AppInput, AppModal, AuthLayout, COLORS, THEME } from '../root';
 import { getFriendlyErrorMessage } from '../utils/errorMessages';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const PASSWORD_POLICY_REGEX = /^(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{6,}$/;
 
 WebBrowser.maybeCompleteAuthSession();
 
@@ -26,6 +26,9 @@ export default function LoginScreen({ onClose, onLoginSuccess, onNavigateRegiste
   const [rememberLogin, setRememberLogin] = useState(true);
   const [noticeMessage, setNoticeMessage] = useState('');
   const [noticeVisible, setNoticeVisible] = useState(false);
+  const [otpModalVisible, setOtpModalVisible] = useState(false);
+  const [otpCode, setOtpCode] = useState('');
+  const [devOtpHint, setDevOtpHint] = useState('');
 
   const showNotice = (message) => {
     const content = String(message || '').trim();
@@ -78,12 +81,45 @@ export default function LoginScreen({ onClose, onLoginSuccess, onNavigateRegiste
   });
 
   const canSubmit = useMemo(() => {
-    return EMAIL_REGEX.test(email.trim()) && PASSWORD_POLICY_REGEX.test(password);
+    return EMAIL_REGEX.test(email.trim()) && password.length > 0;
   }, [email, password]);
 
+  const finishLoginWithUser = async (initialUser, securityAlert = null) => {
+    let fullUser = initialUser || null;
+    if (fullUser) {
+      try {
+        const currentUser = await fetchCurrentUser();
+        if (currentUser) {
+          fullUser = currentUser;
+        }
+      } catch (e) {
+        console.log('Failed to fetch full user profile after login', e);
+      }
+    }
+
+    if (typeof onLoginSuccess === 'function') {
+      onLoginSuccess(fullUser);
+    }
+
+    if (securityAlert) {
+      Alert.alert('Cảnh báo đăng nhập bất thường', securityAlert);
+    } else if (fullUser?.passwordChangeRecommended) {
+      Alert.alert(
+        'Nhắc đổi mật khẩu định kỳ',
+        `Xin chào ${fullUser?.fullName || fullUser?.email}. Đã hơn ${fullUser.passwordAgeDays} ngày bạn chưa đổi mật khẩu, bạn nên vào mục Bảo mật & Mật khẩu để cập nhật nhé!`
+      );
+    } else {
+      Alert.alert('Đăng nhập thành công', `Xin chào ${fullUser?.fullName || fullUser?.email}`);
+    }
+  };
+
   const handleEmailLogin = async () => {
-    if (!canSubmit) {
-      showNotice('Vui lòng nhập email hợp lệ và mật khẩu có ít nhất 6 ký tự, gồm 1 chữ hoa, 1 chữ số và 1 ký tự đặc biệt.');
+    if (!EMAIL_REGEX.test(email.trim())) {
+      showNotice('Vui lòng nhập email hợp lệ.');
+      return;
+    }
+    if (!password) {
+      showNotice('Vui lòng nhập mật khẩu.');
       return;
     }
 
@@ -95,25 +131,38 @@ export default function LoginScreen({ onClose, onLoginSuccess, onNavigateRegiste
         rememberLogin,
       });
 
-      let fullUser = response?.user || null;
-      if (fullUser) {
-        try {
-          const currentUser = await fetchCurrentUser();
-          if (currentUser) {
-            fullUser = currentUser;
-          }
-        } catch (e) {
-          console.log('Failed to fetch full user profile after login', e);
-        }
+      if (response?.requiresOtp) {
+        setOtpCode('');
+        setDevOtpHint(response.devOtp ? String(response.devOtp) : '');
+        setOtpModalVisible(true);
+        return;
       }
 
-      if (typeof onLoginSuccess === 'function') {
-        onLoginSuccess(fullUser);
-      }
-
-      Alert.alert('Đăng nhập thành công', `Xin chào ${fullUser?.fullName || fullUser?.email}`);
+      await finishLoginWithUser(response?.user, response?.securityAlert);
     } catch (error) {
       showNotice(getFriendlyErrorMessage(error, 'Email hoặc mật khẩu chưa đúng. Vui lòng thử lại.'));
+    } finally {
+      setLoadingType('');
+    }
+  };
+
+  const handleVerifyOtp = async () => {
+    if (!/^\d{6}$/.test(otpCode.trim())) {
+      showNotice('Vui lòng nhập đúng mã OTP 6 chữ số.');
+      return;
+    }
+
+    try {
+      setLoadingType('otp');
+      const response = await verifyLoginOtp({
+        email: email.trim().toLowerCase(),
+        otp: otpCode.trim(),
+        rememberLogin,
+      });
+      setOtpModalVisible(false);
+      await finishLoginWithUser(response?.user, response?.securityAlert);
+    } catch (error) {
+      showNotice(getFriendlyErrorMessage(error, 'Mã OTP không đúng hoặc đã hết hạn.'));
     } finally {
       setLoadingType('');
     }
@@ -287,6 +336,37 @@ export default function LoginScreen({ onClose, onLoginSuccess, onNavigateRegiste
           <Text style={styles.signupText}> Đăng ký ngay</Text>
         </Pressable>
       </View>
+
+      <AppModal
+        visible={otpModalVisible}
+        onClose={() => setOtpModalVisible(false)}
+        title="Xác thực OTP 2 bước"
+      >
+        <Text style={styles.otpSubtitle}>
+          Tài khoản của bạn đã bật bảo mật O2Auth/OTP. Nhập mã OTP 6 số để hoàn tất đăng nhập.
+        </Text>
+        {devOtpHint ? (
+          <View style={styles.devOtpBox}>
+            <Text style={styles.devOtpText}>Mã OTP của bạn: {devOtpHint}</Text>
+          </View>
+        ) : null}
+        <AppInput
+          label="Mã OTP (6 chữ số)"
+          icon="shield"
+          placeholder="Nhập 6 số OTP"
+          value={otpCode}
+          onChangeText={setOtpCode}
+          keyboardType="number-pad"
+          maxLength={6}
+        />
+        <AppButton
+          title="Xác nhận đăng nhập"
+          onPress={handleVerifyOtp}
+          loading={loadingType === 'otp'}
+          fullWidth
+          style={styles.otpConfirmBtn}
+        />
+      </AppModal>
     </AuthLayout>
   );
 }
@@ -367,5 +447,29 @@ const styles = StyleSheet.create({
     fontSize: 14.5,
     fontFamily: THEME.fonts.bold,
     fontWeight: '700',
+  },
+  otpSubtitle: {
+    fontSize: 13,
+    lineHeight: 19,
+    color: COLORS.textSecondary,
+    marginBottom: 12,
+  },
+  devOtpBox: {
+    backgroundColor: COLORS.primarySoft,
+    borderWidth: 1,
+    borderColor: COLORS.primaryBorder,
+    borderRadius: 10,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    marginBottom: 12,
+    alignItems: 'center',
+  },
+  devOtpText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: COLORS.primaryDark,
+  },
+  otpConfirmBtn: {
+    marginTop: 6,
   },
 });

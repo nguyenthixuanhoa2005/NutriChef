@@ -3,9 +3,9 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { register } from '../services/authApi';
 import { AppButton, AppInput, AuthLayout, COLORS, THEME } from '../root';
 import { getFriendlyErrorMessage } from '../utils/errorMessages';
+import PasswordChecklist, { isStrongPassword } from '../components/PasswordChecklist';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const PASSWORD_POLICY_REGEX = /^(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{6,}$/;
 
 export default function RegisterScreen({ onClose, onRegisterSuccess, onNavigateLogin }) {
   const [fullName, setFullName] = useState('');
@@ -37,7 +37,7 @@ export default function RegisterScreen({ onClose, onRegisterSuccess, onNavigateL
     return (
       fullName.trim().length >= 2 &&
       EMAIL_REGEX.test(email.trim()) &&
-      PASSWORD_POLICY_REGEX.test(password) &&
+      isStrongPassword(password) &&
       password === confirmPassword
     );
   }, [fullName, email, password, confirmPassword]);
@@ -51,8 +51,8 @@ export default function RegisterScreen({ onClose, onRegisterSuccess, onNavigateL
       showNotice('Vui lòng nhập email hợp lệ.');
       return;
     }
-    if (!PASSWORD_POLICY_REGEX.test(password)) {
-      showNotice('Mật khẩu phải có ít nhất 6 ký tự, gồm 1 chữ hoa, 1 chữ số và 1 ký tự đặc biệt.');
+    if (!isStrongPassword(password)) {
+      showNotice('Mật khẩu chưa đáp ứng đủ các điều kiện bảo mật bên dưới.');
       return;
     }
     if (password !== confirmPassword) {
@@ -113,7 +113,7 @@ export default function RegisterScreen({ onClose, onRegisterSuccess, onNavigateL
       <AppInput
         label="Mật khẩu"
         icon="lock"
-        placeholder="Tối thiểu 6 ký tự (Hoa, số, ký tự đặc biệt)"
+        placeholder="Tối thiểu 8 ký tự (Hoa, thường, số, ký tự đặc biệt)"
         value={password}
         onChangeText={setPassword}
         autoCapitalize="none"
@@ -122,6 +122,8 @@ export default function RegisterScreen({ onClose, onRegisterSuccess, onNavigateL
         isPassword
         onToggleSecure={() => setShowPassword(!showPassword)}
       />
+
+      <PasswordChecklist password={password} />
 
       <AppInput
         label="Xác nhận mật khẩu"

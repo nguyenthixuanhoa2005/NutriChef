@@ -17,13 +17,86 @@ export const loginWithEmail = async ({ email, password, rememberLogin = false })
 		body: JSON.stringify({ email, password }),
 	});
 
-	await setAuthTokens({
-		accessToken: data.accessToken,
-		refreshToken: data.refreshToken,
-		persist: rememberLogin,
-	});
+	if (data?.accessToken) {
+		await setAuthTokens({
+			accessToken: data.accessToken,
+			refreshToken: data.refreshToken,
+			persist: rememberLogin,
+		});
+	}
 
 	return data;
+};
+
+export const verifyLoginOtp = async ({ email, otp, rememberLogin = false }) => {
+	const data = await request('/api/auth/verify-login-otp', {
+		method: 'POST',
+		headers: defaultHeaders,
+		body: JSON.stringify({ email, otp }),
+	});
+
+	if (data?.accessToken) {
+		await setAuthTokens({
+			accessToken: data.accessToken,
+			refreshToken: data.refreshToken,
+			persist: rememberLogin,
+		});
+	}
+
+	return data;
+};
+
+export const requestSecurityOtp = async (purpose = 'CHANGE_PASSWORD') => {
+	return authRequest('/api/auth/request-otp', {
+		method: 'POST',
+		headers: defaultHeaders,
+		body: JSON.stringify({ purpose }),
+	});
+};
+
+export const changePassword = async ({ currentPassword, newPassword, otp }) => {
+	return authRequest('/api/auth/change-password', {
+		method: 'POST',
+		headers: defaultHeaders,
+		body: JSON.stringify({ currentPassword, newPassword, otp }),
+	});
+};
+
+export const toggleTwoFactor = async ({ enabled, otp }) => {
+	return authRequest('/api/auth/security/2fa', {
+		method: 'PATCH',
+		headers: defaultHeaders,
+		body: JSON.stringify({ enabled, otp }),
+	});
+};
+
+export const fetchSecurityAlerts = async () => {
+	return authRequest('/api/auth/security/alerts', {
+		method: 'GET',
+	});
+};
+
+export const fetchActiveSessions = async () => {
+	const { refreshToken } = await getAuthTokens();
+	return authRequest('/api/auth/sessions', {
+		method: 'GET',
+		headers: refreshToken ? { 'x-refresh-token': refreshToken } : {},
+	});
+};
+
+export const revokeSession = async (tokenId) => {
+	return authRequest(`/api/auth/sessions/${tokenId}`, {
+		method: 'DELETE',
+	});
+};
+
+export const revokeOtherSessions = async () => {
+	const { refreshToken } = await getAuthTokens();
+	return authRequest('/api/auth/sessions/revoke-others', {
+		method: 'POST',
+		headers: defaultHeaders,
+		body: JSON.stringify({ currentRefreshToken: refreshToken || '' }),
+	});
 };
 
 export const register = async ({ email, password, fullName }) => {
@@ -66,11 +139,13 @@ export const loginWithGoogle = async ({ idToken, accessToken, rememberLogin = fa
 		body: JSON.stringify({ idToken, accessToken }),
 	});
 
-	await setAuthTokens({
-		accessToken: data.accessToken,
-		refreshToken: data.refreshToken,
-		persist: rememberLogin,
-	});
+	if (data?.accessToken) {
+		await setAuthTokens({
+			accessToken: data.accessToken,
+			refreshToken: data.refreshToken,
+			persist: rememberLogin,
+		});
+	}
 
 	return data;
 };

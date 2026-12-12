@@ -1,6 +1,33 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Constants from 'expo-constants';
+import { Platform } from 'react-native';
 import { getFriendlyErrorMessage } from '../utils/errorMessages';
+
+const CLIENT_DEVICE_NAME = `${Platform.OS.toUpperCase()} (${Constants.deviceName || 'Mobile App'})`.slice(0, 100);
+const DEVICE_ID_STORAGE_KEY = 'auth.deviceId';
+let memoryDeviceId = null;
+
+const getOrCreateDeviceId = async () => {
+	if (memoryDeviceId) {
+		return memoryDeviceId;
+	}
+	try {
+		const stored = await AsyncStorage.getItem(DEVICE_ID_STORAGE_KEY);
+		if (stored) {
+			memoryDeviceId = stored;
+			return memoryDeviceId;
+		}
+		const generated = `${Platform.OS}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+		await AsyncStorage.setItem(DEVICE_ID_STORAGE_KEY, generated);
+		memoryDeviceId = generated;
+		return memoryDeviceId;
+	} catch (_) {
+		if (!memoryDeviceId) {
+			memoryDeviceId = `${Platform.OS}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+		}
+		return memoryDeviceId;
+	}
+};
 
 const API_PORT = '3000';
 //Tự lấy IP LAN của máy chạy Expo Go để kết nối đến backend khi đang ở chế độ development, tránh lỗi kết nối đến localhost hoặc IP không đúng
@@ -335,11 +362,14 @@ export const uploadFormData = async (path, formData, options = {}) => {
 
 export const request = async (path, options = {}) => {
 	const isFormData = options.body instanceof FormData;
+	const deviceId = await getOrCreateDeviceId();
 	let response;
 	try {
 		if (isFormData) {
 			response = await sendFormDataXhr(`${API_BASE_URL}${path}`, options.method || 'POST', options.body, {
 				'ngrok-skip-browser-warning': 'true',
+				'x-device-name': CLIENT_DEVICE_NAME,
+				'x-device-id': deviceId,
 				...(options.headers || {}),
 			});
 		} else {
@@ -348,6 +378,8 @@ export const request = async (path, options = {}) => {
 				headers: {
 					Accept: 'application/json',
 					'ngrok-skip-browser-warning': 'true',
+					'x-device-name': CLIENT_DEVICE_NAME,
+					'x-device-id': deviceId,
 					...(options.headers || {}),
 				},
 			});
@@ -385,8 +417,11 @@ export const authRequest = async (path, options = {}) => {
 	const isFormData = options.body instanceof FormData;
 
 	const doCall = async (token) => {
+		const deviceId = await getOrCreateDeviceId();
 		const headers = { 
 			'ngrok-skip-browser-warning': 'true',
+			'x-device-name': CLIENT_DEVICE_NAME,
+			'x-device-id': deviceId,
 			...(options.headers || {}) 
 		};
 

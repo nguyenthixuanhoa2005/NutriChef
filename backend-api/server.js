@@ -5,11 +5,13 @@ require('dotenv').config();
 const cors = require('cors');
 
 const errorHandler = require('./src/errors/errorHandler');
+const { ddosProtection, apiRateLimiter, hydrateBansFromDb } = require('./src/middlewares/rateLimiter');
 const { prisma } = require('./src/config/db');
 const {
     ensureIngredientSoftDeleteReady,
     ensureAchievementTablesReady,
     ensureMealPlanTablesReady,
+    ensureAuthSecurityReady,
 } = require('./src/services/dbSetupService');
 
 // Validate JWT secrets on startup
@@ -20,6 +22,7 @@ if (!ACCESS_TOKEN_SECRET || !REFRESH_TOKEN_SECRET) {
 }
 
 const app = express();
+app.set('trust proxy', 1);
 const port = Number(process.env.PORT || 3000);
 
 // --- GLOBAL MIDDLEWARES ---
@@ -28,9 +31,10 @@ app.use(express.urlencoded({ extended: true }));
 app.use(cors({
     origin: '*',
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'ngrok-skip-browser-warning', 'Accept'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'ngrok-skip-browser-warning', 'Accept', 'x-device-name', 'x-device-id', 'x-private-ip', 'x-refresh-token'],
     credentials: true,
 }));
+app.use('/api', ddosProtection, apiRateLimiter);
 
 // --- API ROUTES ---
 app.use('/api', require('./src/routes/index'));
@@ -44,7 +48,9 @@ app.use(errorHandler);
         await ensureIngredientSoftDeleteReady();
         await ensureAchievementTablesReady();
         await ensureMealPlanTablesReady();
-        console.log('✅ Hệ thống thành tựu và lịch nấu ăn đã sẵn sàng');
+        await ensureAuthSecurityReady();
+        await hydrateBansFromDb();
+        console.log('✅ Hệ thống thành tựu, bảo mật tài khoản và lịch nấu ăn đã sẵn sàng');
     } catch (error) {
         console.error('❌ Lỗi khởi tạo hệ thống:', error.message);
     }

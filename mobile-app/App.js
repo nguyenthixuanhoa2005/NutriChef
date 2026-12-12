@@ -23,6 +23,7 @@ import UserUpgradeScreen from './src/screens/UserUpgradeScreen';
 import AchievementScreen from './src/screens/AchievementScreen';
 import MealPlanScreen from './src/screens/MealPlanScreen';
 import UserPreferenceModal from './src/components/UserPreferenceModal';
+import AccountSecurityModal from './src/components/AccountSecurityModal';
 import LoginScreen from './src/screens/LoginScreen';
 import RegisterScreen from './src/screens/RegisterScreen';
 import { bootstrapAuthSession, logout } from './src/services/authApi';
@@ -141,6 +142,7 @@ export default function App() {
   const [usageCount, setUsageCount] = useState(0);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [preferenceModalOpen, setPreferenceModalOpen] = useState(false);
+  const [securityModalOpen, setSecurityModalOpen] = useState(false);
   const [pagerSwipeLocked, setPagerSwipeLocked] = useState(false);
   const [recipeCookingModeOpen, setRecipeCookingModeOpen] = useState(false);
   const [previewPagerKey, setPreviewPagerKey] = useState(null);
@@ -836,6 +838,9 @@ export default function App() {
                 onAchievementPress={
                   !isAdminUser && currentUser ? () => navigateTo('achievements') : undefined
                 }
+                onSecurityPress={
+                  currentUser ? () => setSecurityModalOpen(true) : undefined
+                }
               />
 
               <View style={styles.shellBody}>
@@ -989,6 +994,13 @@ export default function App() {
         <UserPreferenceModal
           visible={preferenceModalOpen}
           onClose={() => setPreferenceModalOpen(false)}
+        />
+
+        <AccountSecurityModal
+          visible={securityModalOpen}
+          onClose={() => setSecurityModalOpen(false)}
+          user={currentUser}
+          onUserUpdated={(updated) => setCurrentUser(updated)}
         />
       </AppErrorBoundary>
     </SafeAreaProvider>

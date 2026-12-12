@@ -365,6 +365,7 @@ export default function HomeScreen({
   onNavigateFavorites,
   onNavigateUpgrade,
   onNavigateShopping,
+  onNavigateMealPlan,
   onOpenRecipeDetail,
   onAchievementPress,
   isGuest,
@@ -852,8 +853,8 @@ export default function HomeScreen({
                   <MaterialCommunityIcons name="fridge-outline" size={26} color={COLORS.white} />
                 </View>
                 <View style={styles.heroBannerTextWrap}>
-                  <Text style={styles.heroBannerTitle}>Tìm món từ nguyên liệu có sẵn</Text>
-                  <Text style={styles.heroBannerSub}>Chụp ảnh, nói giọng nói hoặc nhập nhanh</Text>
+                  <Text style={styles.heroBannerTitle} numberOfLines={1}>Gợi ý từ tủ lạnh</Text>
+                  <Text style={styles.heroBannerSub} numberOfLines={1}>Ảnh, giọng nói hoặc nhập nhanh</Text>
                 </View>
                 <View style={styles.heroBannerBtn}>
                   <Text style={styles.heroBannerBtnText}>Thử ngay</Text>
@@ -870,8 +871,8 @@ export default function HomeScreen({
                     <MaterialCommunityIcons name="silverware-variant" size={18} color={COLORS.successDark} />
                   </View>
                   <View style={styles.quickToolTextWrap}>
-                    <Text style={styles.quickToolTitle}>Mâm cơm</Text>
-                    <Text style={styles.quickToolSub} numberOfLines={1}>Gợi ý đủ bữa</Text>
+                    <Text style={styles.quickToolTitle} numberOfLines={1}>Mâm cơm</Text>
+                    <Text style={styles.quickToolSub} numberOfLines={1}>Đủ bữa</Text>
                   </View>
                 </Pressable>
 
@@ -883,10 +884,25 @@ export default function HomeScreen({
                     <Feather name="shopping-bag" size={17} color={COLORS.infoDark} />
                   </View>
                   <View style={styles.quickToolTextWrap}>
-                    <Text style={styles.quickToolTitle}>Giỏ đi chợ</Text>
-                    <Text style={styles.quickToolSub} numberOfLines={1}>Checklist tiện lợi</Text>
+                    <Text style={styles.quickToolTitle} numberOfLines={1}>Đi chợ</Text>
+                    <Text style={styles.quickToolSub} numberOfLines={1}>Checklist</Text>
                   </View>
                 </Pressable>
+
+                {onNavigateMealPlan ? (
+                  <Pressable
+                    style={({ pressed }) => [styles.quickToolCard, pressed && styles.cardPressed]}
+                    onPress={() => handleQuickAction(onNavigateMealPlan)}
+                  >
+                    <View style={[styles.quickToolIcon, { backgroundColor: COLORS.primarySoft }]}>
+                      <Feather name="calendar" size={17} color={COLORS.primary} />
+                    </View>
+                    <View style={styles.quickToolTextWrap}>
+                      <Text style={styles.quickToolTitle} numberOfLines={1}>Lịch nấu</Text>
+                      <Text style={styles.quickToolSub} numberOfLines={1}>Theo tuần</Text>
+                    </View>
+                  </Pressable>
+                ) : null}
               </View>
 
               {isGuest ? (
@@ -1183,12 +1199,12 @@ const styles = StyleSheet.create({
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 8,
     backgroundColor: COLORS.surface,
     borderWidth: 1,
     borderColor: COLORS.border,
     borderRadius: 14,
-    paddingHorizontal: 12,
+    paddingHorizontal: 10,
     paddingVertical: 10,
   },
   quickToolIcon: {

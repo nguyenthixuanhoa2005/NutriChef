@@ -32,6 +32,7 @@ model app_user {
   user_achievements     user_achievement[]
   submitted_recipes     recipe_submission[]     @relation("Submitter")
   reviewed_submissions  recipe_submission[]     @relation("Reviewer")
+  meal_plans            meal_plan[]
 }
 
 model role {
@@ -137,6 +138,7 @@ model recipe {
   meal_set_recipes       meal_set_recipe[]
   favorite_recipes       favorite_recipe[]
   recipe_submissions     recipe_submission[]
+  meal_plan_items        meal_plan_item[]
 }
 
 model recipe_ingredient_map {
@@ -175,6 +177,7 @@ model meal_set {
   app_user           app_user?           @relation(fields: [user_id], references: [user_id])
   meal_set_recipes   meal_set_recipe[]
   favorite_meal_sets favorite_meal_set[]
+  meal_plan_items    meal_plan_item[]
 }
 
 model meal_set_recipe {
@@ -254,6 +257,37 @@ model user_achievement {
   achievement achievement @relation(fields: [achievement_id], references: [achievement_id], onDelete: Cascade)
 
   @@id([user_id, achievement_id])
+}
+
+model meal_plan {
+  plan_id      Int              @id @default(autoincrement())
+  user_id      Int
+  plan_date    DateTime         @db.Date
+  note         String?          @db.VarChar(255)
+  reminder_time String?         @db.VarChar(10)
+  created_at   DateTime?        @default(now()) @db.Timestamp(6)
+  updated_at   DateTime?        @default(now()) @db.Timestamp(6)
+
+  app_user     app_user         @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+  items        meal_plan_item[]
+
+  @@unique([user_id, plan_date])
+}
+
+model meal_plan_item {
+  item_id      Int       @id @default(autoincrement())
+  plan_id      Int
+  meal_time    String    @db.VarChar(20)
+  recipe_id    Int?
+  meal_set_id  Int?
+  position     Int?      @default(0)
+  note         String?   @db.VarChar(255)
+  is_cooked    Boolean?  @default(false)
+  cooked_at    DateTime? @db.Timestamp(6)
+
+  meal_plan    meal_plan @relation(fields: [plan_id], references: [plan_id], onDelete: Cascade)
+  recipe       recipe?   @relation(fields: [recipe_id], references: [recipe_id], onDelete: SetNull)
+  meal_set     meal_set? @relation(fields: [meal_set_id], references: [meal_set_id], onDelete: SetNull)
 }
 
 model recipe_submission {

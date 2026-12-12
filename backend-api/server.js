@@ -9,6 +9,7 @@ const { prisma } = require('./src/config/db');
 const {
     ensureIngredientSoftDeleteReady,
     ensureAchievementTablesReady,
+    ensureMealPlanTablesReady,
 } = require('./src/services/dbSetupService');
 
 // Validate JWT secrets on startup
@@ -42,7 +43,8 @@ app.use(errorHandler);
     try {
         await ensureIngredientSoftDeleteReady();
         await ensureAchievementTablesReady();
-        console.log('✅ Hệ thống thành tựu đã sẵn sàng');
+        await ensureMealPlanTablesReady();
+        console.log('✅ Hệ thống thành tựu và lịch nấu ăn đã sẵn sàng');
     } catch (error) {
         console.error('❌ Lỗi khởi tạo hệ thống:', error.message);
     }

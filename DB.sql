@@ -341,3 +341,27 @@ INSERT INTO achievement (name, description, criteria_type, criteria_value, title
 ('Người đánh giá tận tâm', 'Gửi 5 đánh giá cho các công thức', 'REVIEW_COUNT', 5, 'Chuyên gia phê bình'),
 ('Kẻ sành ăn', 'Lưu 10 công thức vào mục yêu thích', 'FAVORITE_COUNT', 10, 'Kẻ sành ăn'),
 ('Chuyên gia lên thực đơn', 'Lưu 5 mâm cơm yêu thích', 'MEAL_SET_COUNT', 5, 'Kiến trúc sư món ăn');
+
+-- Meal plan & reminder tables
+CREATE TABLE IF NOT EXISTS meal_plan (
+    plan_id SERIAL PRIMARY KEY,
+    user_id INT NOT NULL REFERENCES app_user(user_id) ON DELETE CASCADE,
+    plan_date DATE NOT NULL,
+    note VARCHAR(255),
+    reminder_time VARCHAR(10),
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (user_id, plan_date)
+);
+
+CREATE TABLE IF NOT EXISTS meal_plan_item (
+    item_id SERIAL PRIMARY KEY,
+    plan_id INT NOT NULL REFERENCES meal_plan(plan_id) ON DELETE CASCADE,
+    meal_time VARCHAR(20) NOT NULL CHECK (meal_time IN ('breakfast', 'lunch', 'dinner')),
+    recipe_id INT REFERENCES recipe(recipe_id) ON DELETE SET NULL,
+    meal_set_id INT REFERENCES meal_set(meal_set_id) ON DELETE SET NULL,
+    position INT DEFAULT 0,
+    note VARCHAR(255),
+    is_cooked BOOLEAN DEFAULT FALSE,
+    cooked_at TIMESTAMP
+);

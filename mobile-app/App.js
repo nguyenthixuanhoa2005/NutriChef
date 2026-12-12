@@ -21,6 +21,8 @@ import RecipeSubmissionScreen from './src/screens/RecipeSubmissionScreen';
 import RecipeDetailScreen from './src/screens/RecipeDetailScreen';
 import UserUpgradeScreen from './src/screens/UserUpgradeScreen';
 import AchievementScreen from './src/screens/AchievementScreen';
+import MealPlanScreen from './src/screens/MealPlanScreen';
+import UserPreferenceModal from './src/components/UserPreferenceModal';
 import LoginScreen from './src/screens/LoginScreen';
 import RegisterScreen from './src/screens/RegisterScreen';
 import { bootstrapAuthSession, logout } from './src/services/authApi';
@@ -138,6 +140,7 @@ export default function App() {
   const [bootstrapping, setBootstrapping] = useState(true);
   const [usageCount, setUsageCount] = useState(0);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [preferenceModalOpen, setPreferenceModalOpen] = useState(false);
   const [pagerSwipeLocked, setPagerSwipeLocked] = useState(false);
   const [recipeCookingModeOpen, setRecipeCookingModeOpen] = useState(false);
   const [previewPagerKey, setPreviewPagerKey] = useState(null);
@@ -397,6 +400,7 @@ export default function App() {
   };
 
   const [selectedRecipeOptions, setSelectedRecipeOptions] = useState({});
+  const [mealPlanRefreshKey, setMealPlanRefreshKey] = useState(0);
 
   const previousScreen = screenHistory[screenHistory.length - 1] || null;
   const showRecipeDetail =
@@ -447,7 +451,7 @@ export default function App() {
       ? lastTabKeyRef.current
       : tabRoutes[0].key;
 
-  const isInnerOverlayActive = activeScreen === 'upgrade' || activeScreen === 'achievements';
+  const isInnerOverlayActive = activeScreen === 'upgrade' || activeScreen === 'achievements' || activeScreen === 'meal-plan';
   const isAuthScreenActive = activeScreen === 'login' || activeScreen === 'register';
   const isFullscreenOverlayActive = activeScreen === 'recipe-detail' || isAuthScreenActive;
   const showUnifiedBottomNav = Boolean(currentUser);
@@ -739,6 +743,7 @@ export default function App() {
           onNavigateFavorites={() => switchToTab('favorites')}
           onNavigateUpgrade={() => navigateTo('upgrade')}
           onNavigateShopping={handleShoppingTabPress}
+          onNavigateMealPlan={() => navigateTo('meal-plan')}
           onOpenRecipeDetail={handleOpenRecipeDetail}
           onAchievementPress={() => navigateTo('achievements')}
           isGuest={!currentUser}
@@ -822,6 +827,12 @@ export default function App() {
                 onClose={() => setAccountMenuOpen(false)}
                 user={currentUser}
                 onLogout={handleLogout}
+                onMealPlanPress={
+                  !isAdminUser && currentUser ? () => navigateTo('meal-plan') : undefined
+                }
+                onPreferencesPress={
+                  !isAdminUser && currentUser ? () => setPreferenceModalOpen(true) : undefined
+                }
                 onAchievementPress={
                   !isAdminUser && currentUser ? () => navigateTo('achievements') : undefined
                 }
@@ -851,7 +862,7 @@ export default function App() {
                 {isInnerOverlayActive ? (
                   <View style={styles.innerOverlayLayer}>
                     <SwipeBackContainer
-                      enabled
+                      enabled={activeScreen !== 'meal-plan'}
                       onSwipeBack={() => goBack(isAdminUser ? 'admin' : 'home')}
                       resetKey={activeScreen}
                       transparentRoot
@@ -870,6 +881,15 @@ export default function App() {
                           onNavigateFavorites={() => switchToTab('favorites')}
                           onNavigateShopping={handleShoppingTabPress}
                           onAchievementPress={() => navigateTo('achievements')}
+                        />
+                      ) : activeScreen === 'meal-plan' ? (
+                        <MealPlanScreen
+                          user={currentUser}
+                          isGuest={!currentUser}
+                          refreshTrigger={mealPlanRefreshKey}
+                          onBack={() => goBack('home')}
+                          onLoginPress={() => navigateTo('login')}
+                          onOpenRecipeDetail={handleOpenRecipeDetail}
                         />
                       ) : (
                         <AchievementScreen
@@ -917,12 +937,15 @@ export default function App() {
                 <RecipeDetailScreen
                   recipeId={selectedRecipeId}
                   autoStartCooking={selectedRecipeOptions?.autoStartCooking}
+                  mealPlanItemId={selectedRecipeOptions?.mealPlanItemId}
+                  planDate={selectedRecipeOptions?.planDate}
                   isActive
                   isGuest={!currentUser}
                   user={currentUser}
                   usageCount={usageCount}
                   onBack={handleBackFromRecipeDetail}
                   onCookingModeChange={setRecipeCookingModeOpen}
+                  onMealPlanCooked={() => setMealPlanRefreshKey((k) => k + 1)}
                   onLoginPress={() => navigateTo('login')}
                   onNavigateHome={() => switchToTab('home')}
                   onNavigateSuggest={handleSuggestTabPress}
@@ -962,6 +985,10 @@ export default function App() {
           ) : null}
         </View>
         )}
+        <UserPreferenceModal
+          visible={preferenceModalOpen}
+          onClose={() => setPreferenceModalOpen(false)}
+        />
       </AppErrorBoundary>
     </SafeAreaProvider>
   );
@@ -1031,10 +1058,17 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   innerOverlayLayer: {
-    ...StyleSheet.absoluteFillObject,
-    backgroundColor: COLORS.background,
-    zIndex: 5,
-    elevation: 5,
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    width: '100%',
+    height: '100%',
+    backgroundColor: 'transparent',
+    zIndex: 20,
+    elevation: 20,
+    overflow: 'hidden',
   },
   fullscreenOverlay: {
     position: 'absolute',

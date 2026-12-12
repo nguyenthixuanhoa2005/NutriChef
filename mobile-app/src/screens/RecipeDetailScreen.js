@@ -6,6 +6,7 @@ import {
   Animated,
   FlatList,
   Image,
+  KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
@@ -119,12 +120,15 @@ const dbCaloriesLabel = (value) => {
 export default function RecipeDetailScreen({
   recipeId,
   autoStartCooking,
+  mealPlanItemId,
+  planDate,
   isActive = true,
   isGuest = true,
   user,
   usageCount,
   onBack,
   onCookingModeChange,
+  onMealPlanCooked,
   onLoginPress,
   onNavigateHome,
   onNavigateSuggest,
@@ -161,6 +165,7 @@ export default function RecipeDetailScreen({
   const [currentStepIndex, setCurrentStepIndex] = useState(0);
   const [showCookingGuide, setShowCookingGuide] = useState(true);
   const [isCompleted, setIsCompleted] = useState(false);
+  const [autoMarkedCooked, setAutoMarkedCooked] = useState(false);
 
   // Music States
   const [musicModalVisible, setMusicModalVisible] = useState(false);
@@ -599,12 +604,41 @@ export default function RecipeDetailScreen({
     }
   };
 
-  const finishCooking = () => {
+  const finishCooking = async () => {
     setIsCompleted(true);
     setIsTimerRunning(false);
     setTimeLeft(0);
     stopMusic();
     playSound('celebration');
+
+    if (!isGuest && user && recipeId) {
+      try {
+        if (mealPlanItemId) {
+          const data = await authRequest(`/api/meal-plans/items/${mealPlanItemId}/cooked`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ is_cooked: true }),
+          });
+          if (data?.item?.is_cooked) {
+            setAutoMarkedCooked(true);
+            onMealPlanCooked?.();
+          }
+        } else {
+          const todayIso = new Date().toISOString().slice(0, 10);
+          const data = await authRequest(`/api/meal-plans/recipes/${recipeId}/cooked`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ plan_date: planDate || todayIso }),
+          });
+          if ((data?.updatedCount || 0) > 0) {
+            setAutoMarkedCooked(true);
+            onMealPlanCooked?.();
+          }
+        }
+      } catch {
+        // Silent: cooking completion should never fail due to meal plan sync
+      }
+    }
   };
 
   useEffect(() => {
@@ -944,12 +978,17 @@ export default function RecipeDetailScreen({
         shopping: onNavigateShopping,
       }}
     >
-      <View style={styles.mainWrapper}>
+      <KeyboardAvoidingView
+        style={styles.mainWrapper}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
         <ScrollView
           ref={scrollViewRef}
           style={styles.detailScroll}
           contentContainerStyle={styles.scrollContent}
           showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          automaticallyAdjustKeyboardInsets
           scrollEventThrottle={64}
           onScroll={(event) => {
             const y = event.nativeEvent.contentOffset.y;
@@ -1465,7 +1504,7 @@ export default function RecipeDetailScreen({
             </Pressable>
           </View>
         ) : null}
-      </View>
+      </KeyboardAvoidingView>
 
       {/* --- Full-Screen Cooking Mode Modal --- */}
       <Modal
@@ -1811,6 +1850,13 @@ export default function RecipeDetailScreen({
                     <Text style={styles.statLabelCelebration}>phút</Text>
                   </View>
                 </View>
+
+                {autoMarkedCooked ? (
+                  <View style={styles.autoCookedBadge}>
+                    <Feather name="check-circle" size={16} color={COLORS.successDeep} />
+                    <Text style={styles.autoCookedBadgeText}>Đã tự động tích "Đã nấu" trong lịch nấu ăn</Text>
+                  </View>
+                ) : null}
 
                 <Pressable
                   onPress={() => setCookingModeVisible(false)}
@@ -3167,5 +3213,22 @@ const styles = StyleSheet.create({
     color: COLORS.white,
     fontSize: 13.5,
     fontWeight: '800',
+  },
+  autoCookedBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: COLORS.successSoft,
+    borderWidth: 1,
+    borderColor: COLORS.successBorderStrong,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 12,
+    marginBottom: 16,
+  },
+  autoCookedBadgeText: {
+    color: COLORS.successDeep,
+    fontSize: 13,
+    fontWeight: '700',
   },
 });

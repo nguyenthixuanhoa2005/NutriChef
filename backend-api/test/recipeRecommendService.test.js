@@ -76,12 +76,18 @@ describe('recipeRecommendService', () => {
                     title: 'Trứng chiên hành',
                     total_calories: 250.5,
                     match_count: 2,
+                    match_percent: 0,
+                    is_perfect_match: false,
+                    is_personalized: false,
                 },
                 {
                     recipe_id: 3,
                     title: 'Mì xào trứng',
                     total_calories: 400,
                     match_count: 1,
+                    match_percent: 0,
+                    is_perfect_match: false,
+                    is_personalized: false,
                 },
             ]);
         });
@@ -142,11 +148,12 @@ describe('recipeRecommendService', () => {
 
             await handler(req, res);
 
-            expect(recommendFn).toHaveBeenCalledWith(prismaMock, [1, 2]);
+            expect(recommendFn).toHaveBeenCalledWith(prismaMock, [1, 2], null);
             expect(res.status).not.toHaveBeenCalled();
             expect(res.json).toHaveBeenCalledWith({
                 status: 'success',
                 total_found: 2,
+                is_personalized: false,
                 recipes: [
                     { recipe_id: 1, title: 'Trứng chiên hành' },
                     { recipe_id: 2, title: 'Mì xào trứng' },
@@ -168,6 +175,7 @@ describe('recipeRecommendService', () => {
             expect(res.json).toHaveBeenCalledWith({
                 status: 'success',
                 total_found: 0,
+                is_personalized: false,
                 recipes: [],
             });
         });

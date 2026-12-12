@@ -19,8 +19,10 @@ const splitCsv = (str) =>
         .map((s) => s.trim().toLowerCase())
         .filter(Boolean);
 
+const VEGETARIAN_EXCLUDES = ['thịt', 'bò', 'heo', 'lợn', 'gà', 'vịt', 'cá', 'tôm', 'cua', 'mực', 'hải sản', 'sườn', 'ba chỉ', 'xúc xích', 'giò'];
+
 // Tính score tổng hợp cho mỗi recipe sau khi có match_count và match_ratio
-const computeScore = (recipe, preference) => {
+const computeScore = (recipe, preference, preferredDishTypes = new Set(), favoriteIds = new Set()) => {
     const matchCount  = Number(recipe.match_count)  || 0;
     const matchRatio  = Number(recipe.match_ratio)  || 0;
     const avgRating   = Number(recipe.avg_rating)   || 0;
@@ -31,12 +33,20 @@ const computeScore = (recipe, preference) => {
         + Math.min(matchCount / 10, 1) * 0.3
         + (avgRating / 5) * 0.1;
 
+    if (favoriteIds.has(Number(recipe.recipe_id))) {
+        score += 0.06;
+    }
+    const dishTypeKey = String(recipe.dish_type || '').trim().toLowerCase();
+    if (dishTypeKey && preferredDishTypes.has(dishTypeKey)) {
+        score += 0.05;
+    }
+
     if (!preference) return score;
 
     const goal = String(preference.current_goal || '').toUpperCase();
 
     // Bonus nhỏ khi calorie phù hợp mục tiêu
-    if (goal === 'LOSE_WEIGHT' && calories > 0 && calories < 400) score += 0.05;
+    if (goal === 'LOSE_WEIGHT' && calories > 0 && calories < 450) score += 0.05;
     if (goal === 'GAIN_WEIGHT' && calories > 600) score += 0.05;
     if (goal === 'MAINTAIN' && calories >= 400 && calories <= 700) score += 0.03;
 
@@ -51,12 +61,46 @@ const recommendRecipesByIngredientIds = async (prismaClient, ingredientIds, user
         throw error;
     }
 
-    // 1. Lấy preference nếu có userId
+    // 1. Lấy preference và lịch sử yêu thích nếu có userId
     let preference = null;
+    const favoriteIds = new Set();
+    const preferredDishTypes = new Set();
     if (userId) {
         preference = await prismaClient.user_preference.findUnique({
             where: { user_id: Number(userId) },
         });
+        if (prismaClient.favorite_recipe?.findMany) {
+            const favs = await prismaClient.favorite_recipe.findMany({
+                where: { user_id: Number(userId) },
+                select: {
+                    recipe_id: true,
+                    recipe: { select: { dish_type: true } },
+                },
+            });
+            favs.forEach((f) => {
+                if (f.recipe_id) favoriteIds.add(Number(f.recipe_id));
+                const dt = String(f.recipe?.dish_type || '').trim().toLowerCase();
+                if (dt) preferredDishTypes.add(dt);
+            });
+        }
+        if (prismaClient.meal_plan_item?.findMany) {
+            const cooked = await prismaClient.meal_plan_item.findMany({
+                where: {
+                    is_cooked: true,
+                    recipe_id: { not: null },
+                    meal_plan: { user_id: Number(userId) },
+                },
+                select: {
+                    recipe_id: true,
+                    recipe: { select: { dish_type: true } },
+                },
+                take: 30,
+            });
+            cooked.forEach((c) => {
+                const dt = String(c.recipe?.dish_type || '').trim().toLowerCase();
+                if (dt) preferredDishTypes.add(dt);
+            });
+        }
     }
 
     // 2. Lấy danh sách recipe_id user đã thấy gần đây (tránh lặp)
@@ -126,11 +170,14 @@ const recommendRecipesByIngredientIds = async (prismaClient, ingredientIds, user
 
     let results = normalizePrismaResult(rows);
 
-    // 4. Filter cứng: loại nguyên liệu dị ứng / không thích
+    // 4. Filter cứng: loại nguyên liệu dị ứng / không thích / chế độ ăn chay
     if (preference) {
+        const dietLower = String(preference.diet_type || '').toLowerCase();
+        const isVegetarian = dietLower.includes('chay') || dietLower.includes('vegetarian') || dietLower.includes('vegan');
         const blocked = [
             ...splitCsv(preference.allergy),
             ...splitCsv(preference.dislike_ingredient),
+            ...(isVegetarian ? VEGETARIAN_EXCLUDES : []),
         ];
 
         if (blocked.length > 0) {
@@ -155,7 +202,7 @@ const recommendRecipesByIngredientIds = async (prismaClient, ingredientIds, user
 
     // 6. Tính score và sắp xếp
     finalPool.forEach((recipe) => {
-        recipe._score = computeScore(recipe, preference);
+        recipe._score = computeScore(recipe, preference, preferredDishTypes, favoriteIds);
     });
     finalPool.sort((a, b) => b._score - a._score);
 
@@ -177,5 +224,6 @@ const recommendRecipesByIngredientIds = async (prismaClient, ingredientIds, user
 
 module.exports = {
     normalizeIngredientIds,
+    splitCsv,
     recommendRecipesByIngredientIds,
 };

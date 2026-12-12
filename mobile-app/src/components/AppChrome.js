@@ -101,6 +101,8 @@ export function AppAccountMenu({
   user,
   onLogout,
   onAchievementPress,
+  onMealPlanPress,
+  onPreferencesPress,
 }) {
   const displayName = user?.fullName || user?.name || 'Người dùng';
   const displayEmail = user?.email || 'user@nutrichef.app';
@@ -114,12 +116,48 @@ export function AppAccountMenu({
             <Text style={styles.menuEmail}>{displayEmail}</Text>
           </View>
 
+          {onMealPlanPress ? (
+            <Pressable
+              style={styles.menuRow}
+              onPress={() => {
+                onClose();
+                requestAnimationFrame(() => {
+                  onMealPlanPress?.();
+                });
+              }}
+            >
+              <View style={styles.menuIconWrap}>
+                <Feather name="calendar" size={18} color={COLORS.primary} />
+              </View>
+              <Text style={styles.menuText}>Lịch nấu ăn</Text>
+            </Pressable>
+          ) : null}
+
+          {onPreferencesPress ? (
+            <Pressable
+              style={styles.menuRow}
+              onPress={() => {
+                onClose();
+                requestAnimationFrame(() => {
+                  onPreferencesPress?.();
+                });
+              }}
+            >
+              <View style={styles.menuIconWrap}>
+                <Feather name="sliders" size={18} color={COLORS.primary} />
+              </View>
+              <Text style={styles.menuText}>Sở thích cá nhân</Text>
+            </Pressable>
+          ) : null}
+
           {onAchievementPress ? (
             <Pressable
               style={styles.menuRow}
               onPress={() => {
                 onClose();
-                onAchievementPress?.();
+                requestAnimationFrame(() => {
+                  onAchievementPress?.();
+                });
               }}
             >
               <View style={styles.menuIconWrap}>

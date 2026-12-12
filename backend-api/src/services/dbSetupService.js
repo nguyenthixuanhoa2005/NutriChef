@@ -8,6 +8,7 @@ const INGREDIENT_STATUS_HIDDEN = 'HIDDEN';
 let ingredientSoftDeleteReady = false;
 let recipeSubmissionTableReady = false;
 let achievementTablesReady = false;
+let mealPlanTablesReady = false;
 
 const ensureIngredientSoftDeleteReady = async () => {
     if (ingredientSoftDeleteReady) {
@@ -151,10 +152,51 @@ const ensureAchievementTablesReady = async () => {
     achievementTablesReady = true;
 };
 
+const ensureMealPlanTablesReady = async () => {
+    if (mealPlanTablesReady) return;
+
+    await prisma.$executeRawUnsafe(`
+        CREATE TABLE IF NOT EXISTS meal_plan (
+            plan_id SERIAL PRIMARY KEY,
+            user_id INT NOT NULL REFERENCES app_user(user_id) ON DELETE CASCADE,
+            plan_date DATE NOT NULL,
+            note VARCHAR(255),
+            reminder_time VARCHAR(10),
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE (user_id, plan_date)
+        )
+    `);
+
+    await prisma.$executeRawUnsafe(`
+        CREATE TABLE IF NOT EXISTS meal_plan_item (
+            item_id SERIAL PRIMARY KEY,
+            plan_id INT NOT NULL REFERENCES meal_plan(plan_id) ON DELETE CASCADE,
+            meal_time VARCHAR(20) NOT NULL CHECK (meal_time IN ('breakfast', 'lunch', 'dinner')),
+            recipe_id INT REFERENCES recipe(recipe_id) ON DELETE SET NULL,
+            meal_set_id INT REFERENCES meal_set(meal_set_id) ON DELETE SET NULL,
+            position INT DEFAULT 0,
+            note VARCHAR(255),
+            is_cooked BOOLEAN DEFAULT FALSE,
+            cooked_at TIMESTAMP
+        )
+    `);
+
+    await prisma.$executeRawUnsafe(
+        `ALTER TABLE meal_plan_item ADD COLUMN IF NOT EXISTS is_cooked BOOLEAN DEFAULT FALSE`
+    );
+    await prisma.$executeRawUnsafe(
+        `ALTER TABLE meal_plan_item ADD COLUMN IF NOT EXISTS cooked_at TIMESTAMP`
+    );
+
+    mealPlanTablesReady = true;
+};
+
 module.exports = {
     INGREDIENT_STATUS_ACTIVE,
     INGREDIENT_STATUS_HIDDEN,
     ensureIngredientSoftDeleteReady,
     ensureRecipeSubmissionTableReady,
     ensureAchievementTablesReady,
+    ensureMealPlanTablesReady,
 };

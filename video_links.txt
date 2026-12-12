@@ -8,10 +8,10 @@
 #1 | Bước 4 | Đợi 20 phút rồi cho ra đĩa | https://youtu.be/D3hER6C8WY8
 
 ## #2 - Thịt bò xào hành tây (MAIN_DISH)
-#2 | Bước 1 | Sơ chế hành tây, thịt bò | 
-#2 | Bước 2 | Xào hành tây gần chín | 
-#2 | Bước 3 | Cho thịt bò vào đảo kèm mắm | 
-#2 | Bước 4 | Xào khoảng 8 phút rồi cho ra đĩa | 
+#2 | Bước 1 | Sơ chế hành tây, thịt bò | https://youtu.be/gVXmADG_79g
+#2 | Bước 2 | Xào hành tây gần chín | https://youtu.be/a5Bfi910K8I
+#2 | Bước 3 | Cho thịt bò vào đảo kèm mắm | https://youtu.be/wFLnE4oKL54
+#2 | Bước 4 | Xào khoảng 8 phút rồi cho ra đĩa | https://youtu.be/CKq52rdM_x0
 
 ## #3 - Thịt bò xào gừng (MAIN_DISH)
 #3 | Bước 1 | Lạo vỏ gừng | https://youtu.be/Xihjny3AhpU
@@ -22,9 +22,9 @@
 ## #4 - Trứng chiên hành (SIDE_DISH)
 #4 | Bước 1 | Đánh trứng kèm hành lá và muối | https://youtu.be/XkviW1edLko
 #4 | Bước 2 | Cho dầu ăn vào chờ tầm 2 phút | https://youtu.be/duNESiZ3CLQ
-#4 | Bước 3 | Cho trứng vào chảo | 
-#4 | Bước 4 | Chờ 2 phút rồi lật trứng | 
-#4 | Bước 5 | Chờ thêm 2 phút rồi cho ra đĩa | 
+#4 | Bước 3 | Cho trứng vào chảo | https://youtu.be/Q2ol08PrgP8
+#4 | Bước 4 | Chờ 2 phút rồi lật trứng | https://youtu.be/jNl3Q55U434
+#4 | Bước 5 | Chờ thêm 2 phút rồi cho ra đĩa | https://youtu.be/U3HzILvXlQc
 
 ## #5 - Cá hồi áp chảo (MAIN_DISH)
 #5 | Bước 1 | Cho dầu ăn vào đợi khoảng 1 phút | https://youtu.be/RKi6S1cbBsc
@@ -42,14 +42,14 @@
 #7 | Bước 3 | Trộn nước cốt chanh | https://youtu.be/GZX8bs1HiKw
 
 ## #8 - Nước chanh gừng (DRINK)
-#8 | Bước 1 | Giã gừng | 
+#8 | Bước 1 | Giã gừng | https://youtu.be/g2CQHx2KI8M
 #8 | Bước 2 | Pha nước chanh | 
 #8 | Bước 3 | Cho gừng vào nước chanh | 
 
 ## #9 - Đậu rán (MAIN_DISH)
-#9 | Bước 1 | Cắt đậu thành miếng vuông hoặc lát 3cm | 
-#9 | Bước 2 | Cho dầu ăn vào chảo chờ tầm 1 phút | 
-#9 | Bước 3 | Cho đậu vào rán và lật khi chín | 
+#9 | Bước 1 | Cắt đậu thành miếng vuông hoặc lát 3cm | https://youtu.be/NNAdfRNE97Q
+#9 | Bước 2 | Cho dầu ăn vào chảo chờ tầm 1 phút | https://youtu.be/kYfyy9s235k
+#9 | Bước 3 | Cho đậu vào rán và lật khi chín | https://youtu.be/jNMFum3DRM8
 
 ## #10 - Bún đậu mắm tôm (MAIN_DISH)
 #10 | Bước 1 | Cắt đậu thành miếng vuông hoặc lát 3cm | 

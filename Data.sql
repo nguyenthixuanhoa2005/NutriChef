@@ -5,6 +5,8 @@
 -- =======================================================
 BEGIN;
 TRUNCATE TABLE
+    meal_plan_item, meal_plan, user_achievement, achievement,
+    recipe_submission, user_preference, recommendation_log,
     user_premium_history, payment, refresh_token, user_role,
     favorite_meal_set, meal_set_recipe, favorite_recipe, rating,
     recipe_ingredient_map, meal_set, recipe, ingredient,
@@ -14,7 +16,7 @@ RESTART IDENTITY CASCADE;
 -- =======================================================
 -- BƯỚC 2: INSERT DATA
 -- =======================================================
-select * from app_user;
+-- (removed debug query)
 --////////////////////////////
 -- 4. USER 
 INSERT INTO app_user (email, password_hash, full_name, status) VALUES 
@@ -2115,5 +2117,14 @@ BEGIN
         RAISE EXCEPTION 'Mapping meal_set_recipe không hợp lệ';
     END IF;
 END $$;
+
+-- Seed achievements
+INSERT INTO achievement (name, description, criteria_type, criteria_value, title_reward) VALUES
+('Người mới vào bếp', 'Đăng tải 1 công thức được duyệt', 'RECIPE_COUNT', 1, 'Tập sự đầu bếp'),
+('Đầu bếp nghiệp dư', 'Đăng tải 5 công thức được duyệt', 'RECIPE_COUNT', 5, 'Đầu bếp nghiệp dư'),
+('Vua đầu bếp', 'Đăng tải 20 công thức được duyệt', 'RECIPE_COUNT', 20, 'Vua đầu bếp'),
+('Người đánh giá tận tâm', 'Gửi 5 đánh giá cho các công thức', 'REVIEW_COUNT', 5, 'Chuyên gia phê bình'),
+('Kẻ sành ăn', 'Lưu 10 công thức vào mục yêu thích', 'FAVORITE_COUNT', 10, 'Kẻ sành ăn'),
+('Chuyên gia lên thực đơn', 'Lưu 5 mâm cơm yêu thích', 'MEAL_SET_COUNT', 5, 'Kiến trúc sư món ăn');
 
 COMMIT;

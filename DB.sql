@@ -8,6 +8,11 @@ DROP TABLE IF EXISTS
     audit_log,
     recommendation_log,
     user_preference,
+    meal_plan_item,
+    meal_plan,
+    user_achievement,
+    achievement,
+    recipe_submission,
     favorite_meal_set,
     meal_set_recipe,
     meal_set,
@@ -306,7 +311,29 @@ create table recommendation_log ( --cai bang nay no chinh la bang goi y
 
 
 
-select * from ingredient;
+-- Recipe submission (user-contributed recipes pending admin review)
+CREATE TABLE IF NOT EXISTS recipe_submission (
+    submission_id SERIAL PRIMARY KEY,
+    submitter_id INT NOT NULL REFERENCES app_user(user_id),
+    title VARCHAR(150) NOT NULL,
+    description TEXT,
+    ingredients_json JSONB NOT NULL,
+    steps_json JSONB NOT NULL,
+    dish_type VARCHAR(100),
+    image_url VARCHAR(500),
+    temp_image_path VARCHAR(500),
+    total_calories NUMERIC(6,2),
+    cooking_time INT,
+    difficulty VARCHAR(20),
+    status VARCHAR(20) NOT NULL DEFAULT 'PENDING'
+        CHECK (status IN ('PENDING', 'APPROVED', 'REJECTED')),
+    reject_reason TEXT,
+    reviewed_by INT REFERENCES app_user(user_id),
+    reviewed_at TIMESTAMP,
+    linked_recipe_id INT REFERENCES recipe(recipe_id),
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
 
 -- Add equipped_title to app_user
 ALTER TABLE app_user ADD COLUMN IF NOT EXISTS equipped_title VARCHAR(100);
@@ -332,15 +359,6 @@ CREATE TABLE IF NOT EXISTS user_achievement (
     completed_at TIMESTAMP,
     PRIMARY KEY (user_id, achievement_id)
 );
-
--- Seed achievements
-INSERT INTO achievement (name, description, criteria_type, criteria_value, title_reward) VALUES
-('Người mới vào bếp', 'Đăng tải 1 công thức được duyệt', 'RECIPE_COUNT', 1, 'Tập sự đầu bếp'),
-('Đầu bếp nghiệp dư', 'Đăng tải 5 công thức được duyệt', 'RECIPE_COUNT', 5, 'Đầu bếp nghiệp dư'),
-('Vua đầu bếp', 'Đăng tải 20 công thức được duyệt', 'RECIPE_COUNT', 20, 'Vua đầu bếp'),
-('Người đánh giá tận tâm', 'Gửi 5 đánh giá cho các công thức', 'REVIEW_COUNT', 5, 'Chuyên gia phê bình'),
-('Kẻ sành ăn', 'Lưu 10 công thức vào mục yêu thích', 'FAVORITE_COUNT', 10, 'Kẻ sành ăn'),
-('Chuyên gia lên thực đơn', 'Lưu 5 mâm cơm yêu thích', 'MEAL_SET_COUNT', 5, 'Kiến trúc sư món ăn');
 
 -- Meal plan & reminder tables
 CREATE TABLE IF NOT EXISTS meal_plan (

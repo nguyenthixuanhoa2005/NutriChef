@@ -24,7 +24,7 @@ const PLAN_ITEM_INCLUDE = {
             total_calories: true,
             meal_type: true,
             goal_type: true,
-            recipes: {
+            meal_set_recipes: {
                 include: {
                     recipe: {
                         select: {
@@ -151,12 +151,12 @@ const addPlanItem = async (req, res) => {
             const mealSet = await prisma.meal_set.findUnique({
                 where: { meal_set_id: mealSetIdN },
                 include: {
-                    recipes: {
+                    meal_set_recipes: {
                         select: { recipe_id: true },
                     },
                 },
             });
-            const setRecipes = mealSet?.recipes || [];
+            const setRecipes = mealSet?.meal_set_recipes || [];
             if (setRecipes.length > 0) {
                 const createdItems = [];
                 for (const sr of setRecipes) {

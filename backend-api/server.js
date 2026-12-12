@@ -38,6 +38,12 @@ app.use('/api', ddosProtection, apiRateLimiter);
 
 // --- API ROUTES ---
 app.use('/api', require('./src/routes/index'));
+app.use('/api', (req, res) => {
+    res.status(404).json({
+        status: 'error',
+        message: `Không tìm thấy API: ${req.method} ${req.originalUrl}`,
+    });
+});
 
 // --- ERROR HANDLER ---
 app.use(errorHandler);

@@ -47,8 +47,10 @@ const resolveExpoHost = () => {
 
 const configBaseUrl = 'https://cute-kyson-unquickly.ngrok-free.dev';
 const resolvedExpoHost = resolveExpoHost();
-
-export const API_BASE_URL = configBaseUrl;
+// In Expo Go, Metro's host is also reachable from the device and usually shares
+// the computer running the API. Allow an explicit URL for deployed builds.
+const expoHostBaseUrl = resolvedExpoHost ? `http://${resolvedExpoHost}:${API_PORT}` : '';
+export const API_BASE_URL = (process.env.EXPO_PUBLIC_API_BASE_URL || expoHostBaseUrl || configBaseUrl).replace(/\/$/, '');
 
 const ACCESS_TOKEN_KEY = 'auth.accessToken';
 const REFRESH_TOKEN_KEY = 'auth.refreshToken';
@@ -202,8 +204,13 @@ const parseResponse = async (response) => {
 	try {
 		data = text ? JSON.parse(text) : null;
 	} catch (e) {
-		const snippet = text ? text.slice(0, 100) : '(empty)';
-		console.error('Lỗi phân giải JSON từ Server:', snippet);
+		const snippet = text ? text.slice(0, 160) : '(empty)';
+		console.error('Lỗi phân giải JSON từ Server:', {
+			status: response.status,
+			contentType: response.headers?.get?.('content-type') || 'unknown',
+			url: response.url || 'unknown',
+			body: snippet,
+		});
 		const error = new Error('Hệ thống đang bận, vui lòng thử lại sau.');
 		error.status = response.status;
 		throw error;

@@ -46,11 +46,19 @@ export const verifyLoginOtp = async ({ email, otp, rememberLogin = false }) => {
 	return data;
 };
 
-export const requestSecurityOtp = async (purpose = 'CHANGE_PASSWORD') => {
+export const requestSecurityOtp = async (purpose = 'CHANGE_PASSWORD', extraPayload = {}) => {
 	return authRequest('/api/auth/request-otp', {
 		method: 'POST',
 		headers: defaultHeaders,
-		body: JSON.stringify({ purpose }),
+		body: JSON.stringify({ purpose, ...extraPayload }),
+	});
+};
+
+export const verifyCurrentPassword = async (currentPassword) => {
+	return authRequest('/api/auth/verify-current-password', {
+		method: 'POST',
+		headers: defaultHeaders,
+		body: JSON.stringify({ currentPassword }),
 	});
 };
 

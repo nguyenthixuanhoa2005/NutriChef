@@ -40,13 +40,14 @@ const getBearerToken = (req) => {
     return authHeader.slice('Bearer '.length).trim() || null;
 };
 
-const buildTokenPayload = (user) => ({
+const buildTokenPayload = (user, sessionId = null) => ({
     sub: user.user_id,
     email: user.email,
     fullName: user.full_name,
+    ...(sessionId ? { sid: sessionId } : {}),
 });
 
-const issueAccessToken = (user) => jwt.sign(buildTokenPayload(user), ACCESS_TOKEN_SECRET, {
+const issueAccessToken = (user, sessionId = null) => jwt.sign(buildTokenPayload(user, sessionId), ACCESS_TOKEN_SECRET, {
     expiresIn: ACCESS_TOKEN_EXPIRES_IN,
 });
 
@@ -68,7 +69,7 @@ const saveRefreshToken = async (userId, refreshToken, req) => {
     const deviceInfo = extractDeviceName(req);
     const ipAddress = getClientIp(req);
 
-    await prisma.refresh_token.create({
+    return prisma.refresh_token.create({
         data: {
             user_id: Number(userId),
             token: refreshToken,
@@ -77,13 +78,14 @@ const saveRefreshToken = async (userId, refreshToken, req) => {
             ip_address: ipAddress,
             is_revoked: false,
         },
+        select: { token_id: true },
     });
 };
 
 const issueTokenPair = async (user, req) => {
-    const accessToken = issueAccessToken(user);
     const refreshToken = issueRefreshToken(user);
-    await saveRefreshToken(user.user_id, refreshToken, req);
+    const session = await saveRefreshToken(user.user_id, refreshToken, req);
+    const accessToken = issueAccessToken(user, session?.token_id || null);
 
     return {
         accessToken,
@@ -153,6 +155,27 @@ const authenticateAccessToken = async (req, res, next) => {
                 status: 'error',
                 message: 'Phiên đăng nhập không còn hợp lệ',
             });
+        }
+
+        const sessionId = Number(payload.sid);
+        if (Number.isInteger(sessionId) && sessionId > 0) {
+            const activeSession = await prisma.refresh_token.findFirst({
+                where: {
+                    token_id: sessionId,
+                    user_id: userId,
+                    is_revoked: false,
+                    expired_at: { gt: new Date() },
+                },
+                select: { token_id: true },
+            });
+            if (!activeSession) {
+                return res.status(401).json({
+                    status: 'error',
+                    code: 'SESSION_REVOKED',
+                    message: 'Phiên đăng nhập đã bị đăng xuất hoặc thu hồi. Vui lòng đăng nhập lại.',
+                });
+            }
+            req.authSessionId = sessionId;
         }
 
         req.authUser = user;

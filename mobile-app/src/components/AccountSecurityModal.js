@@ -12,6 +12,7 @@ import {
   revokeSession,
   setupTwoFactor,
   toggleTwoFactor,
+  verifyCurrentPassword,
 } from '../services/authApi';
 import { getFriendlyErrorMessage } from '../utils/errorMessages';
 
@@ -139,14 +140,37 @@ export default function AccountSecurityModal({ visible, onClose, user, onUserUpd
   };
 
   const handleRequestPasswordOtp = async () => {
+    if (!currentPassword) {
+      Alert.alert('Thiếu thông tin', 'Vui lòng nhập mật khẩu hiện tại trước khi lấy mã OTP.');
+      return;
+    }
+
     try {
       setLoadingOtp(true);
-      const res = await requestSecurityOtp('CHANGE_PASSWORD');
+      await verifyCurrentPassword(currentPassword);
+
+      if (!isStrongPassword(newPassword)) {
+        Alert.alert('Mật khẩu chưa đạt chuẩn', 'Mật khẩu mới phải đáp ứng đủ 6 điều kiện bảo mật trước khi gửi OTP.');
+        return;
+      }
+      if (newPassword === currentPassword) {
+        Alert.alert('Không hợp lệ', 'Mật khẩu mới phải khác mật khẩu hiện tại.');
+        return;
+      }
+      if (newPassword !== confirmPassword) {
+        Alert.alert('Không khớp', 'Xác nhận mật khẩu mới chưa khớp.');
+        return;
+      }
+
+      const res = await requestSecurityOtp('CHANGE_PASSWORD', {
+        currentPassword,
+        newPassword,
+      });
       const msg = res?.message || `Đã gửi mã OTP 6 số tới email ${user?.email || 'đăng ký'}.`;
       setEmailOtpSentMessage(msg);
       Alert.alert('Đã gửi OTP qua Email', msg);
     } catch (error) {
-      Alert.alert('Lỗi', getFriendlyErrorMessage(error, 'Không thể gửi mã OTP qua email.'));
+      Alert.alert('Lỗi', getFriendlyErrorMessage(error, 'Mật khẩu hiện tại không đúng hoặc không thể gửi OTP.'));
     } finally {
       setLoadingOtp(false);
     }
@@ -157,21 +181,28 @@ export default function AccountSecurityModal({ visible, onClose, user, onUserUpd
       Alert.alert('Thiếu thông tin', 'Vui lòng nhập mật khẩu hiện tại.');
       return;
     }
-    if (!isStrongPassword(newPassword)) {
-      Alert.alert('Mật khẩu chưa đạt chuẩn', 'Vui lòng đáp ứng đủ 6 điều kiện bảo mật mật khẩu.');
-      return;
-    }
-    if (newPassword !== confirmPassword) {
-      Alert.alert('Không khớp', 'Xác nhận mật khẩu mới chưa khớp.');
-      return;
-    }
-    if (!/^\d{6}$/.test(pwOtp.trim())) {
-      Alert.alert('Thiếu OTP', 'Vui lòng bấm "Lấy mã OTP" và nhập đủ 6 chữ số.');
-      return;
-    }
 
     try {
       setLoadingPw(true);
+      await verifyCurrentPassword(currentPassword);
+
+      if (!isStrongPassword(newPassword)) {
+        Alert.alert('Mật khẩu chưa đạt chuẩn', 'Vui lòng đáp ứng đủ 6 điều kiện bảo mật mật khẩu.');
+        return;
+      }
+      if (newPassword === currentPassword) {
+        Alert.alert('Không hợp lệ', 'Mật khẩu mới phải khác mật khẩu hiện tại.');
+        return;
+      }
+      if (newPassword !== confirmPassword) {
+        Alert.alert('Không khớp', 'Xác nhận mật khẩu mới chưa khớp.');
+        return;
+      }
+      if (!/^\d{6}$/.test(pwOtp.trim())) {
+        Alert.alert('Thiếu OTP', 'Vui lòng bấm "Lấy mã OTP" và nhập đủ 6 chữ số.');
+        return;
+      }
+
       const res = await changePassword({
         currentPassword,
         newPassword,

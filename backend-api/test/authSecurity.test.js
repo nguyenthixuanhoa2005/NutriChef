@@ -12,6 +12,7 @@ jest.mock('../src/config/db', () => ({
         },
         refresh_token: {
             create: jest.fn(),
+            findFirst: jest.fn(),
             findMany: jest.fn(),
             updateMany: jest.fn(),
         },
@@ -227,13 +228,27 @@ describe('Auth security & password policy', () => {
         expect(verifyRes.body.accessToken).toBeDefined();
     });
 
-    test('requestOtp sends real email OTP and never exposes devOtp in response', async () => {
+    test('requestOtp for CHANGE_PASSWORD requires valid currentPassword and strong newPassword before sending email OTP', async () => {
         prisma.otp_verification.updateMany.mockResolvedValue({ count: 0 });
         prisma.otp_verification.create.mockResolvedValue({});
 
+        await expect(
+            authController.requestOtp(
+                {
+                    authUser: { user_id: 12, email: 'user@test.com', full_name: 'Test User', password_hash: 'OldPass@123' },
+                    body: { purpose: 'CHANGE_PASSWORD', currentPassword: 'WrongPass', newPassword: 'NewPass@123' },
+                },
+                createRes()
+            )
+        ).rejects.toThrow('Mật khẩu hiện tại không đúng.');
+        expect(sendOtpEmail).not.toHaveBeenCalled();
+
         const res = createRes();
         await authController.requestOtp(
-            { authUser: { user_id: 12, email: 'user@test.com', full_name: 'Test User' }, body: { purpose: 'CHANGE_PASSWORD' } },
+            {
+                authUser: { user_id: 12, email: 'user@test.com', full_name: 'Test User', password_hash: 'OldPass@123' },
+                body: { purpose: 'CHANGE_PASSWORD', currentPassword: 'OldPass@123', newPassword: 'NewPass@123' },
+            },
             res
         );
 
@@ -433,5 +448,28 @@ describe('Auth security & password policy', () => {
             resRevoke
         );
         expect(resRevoke.statusCode).toBe(200);
+    });
+
+    test('authenticateAccessToken rejects revoked session immediately (real-time logout)', async () => {
+        const { issueAccessToken, authenticateAccessToken } = require('../src/middlewares/auth');
+        const token = issueAccessToken({ user_id: 15, email: 'user@test.com', full_name: 'User' }, 102);
+
+        prisma.app_user.findUnique.mockResolvedValue({
+            user_id: 15,
+            email: 'user@test.com',
+            status: 'ACTIVE',
+            deleted_at: null,
+        });
+        prisma.refresh_token.findFirst.mockResolvedValue(null);
+
+        const req = { headers: { authorization: `Bearer ${token}` } };
+        const res = createRes();
+        const next = jest.fn();
+
+        await authenticateAccessToken(req, res, next);
+
+        expect(res.statusCode).toBe(401);
+        expect(res.body.code).toBe('SESSION_REVOKED');
+        expect(next).not.toHaveBeenCalled();
     });
 });

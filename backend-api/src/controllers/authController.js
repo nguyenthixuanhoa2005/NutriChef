@@ -827,6 +827,27 @@ const requestOtp = async (req, res) => {
         throw new AppError('Mục đích OTP không hợp lệ.', 400);
     }
 
+    if (purpose === 'CHANGE_PASSWORD') {
+        const { currentPassword, newPassword } = req.body || {};
+        if (!currentPassword) {
+            throw new AppError('Vui lòng nhập mật khẩu hiện tại trước khi lấy mã OTP.', 400);
+        }
+        const validCurrent = await verifyPassword(String(currentPassword), req.authUser.password_hash);
+        if (!validCurrent) {
+            throw new AppError('Mật khẩu hiện tại không đúng.', 400);
+        }
+        if (!newPassword) {
+            throw new AppError('Vui lòng nhập mật khẩu mới trước khi lấy mã OTP.', 400);
+        }
+        if (String(currentPassword) === String(newPassword)) {
+            throw new AppError('Mật khẩu mới phải khác mật khẩu hiện tại.', 400);
+        }
+        const pwCheck = validateStrongPassword(String(newPassword));
+        if (!pwCheck.valid) {
+            throw new AppError(pwCheck.message, 400);
+        }
+    }
+
     const { otpCode, expiresInSeconds } = await createOtpForUser(req.authUser.user_id, purpose);
     await sendOtpEmail({
         to: req.authUser.email,
@@ -842,18 +863,39 @@ const requestOtp = async (req, res) => {
     });
 };
 
+// POST /api/auth/verify-current-password
+const verifyCurrentPassword = async (req, res) => {
+    await ensureAuthSecurityReady();
+    const { currentPassword } = req.body || {};
+    if (!currentPassword) {
+        throw new AppError('Vui lòng nhập mật khẩu hiện tại.', 400);
+    }
+    const validCurrent = await verifyPassword(String(currentPassword), req.authUser.password_hash);
+    if (!validCurrent) {
+        throw new AppError('Mật khẩu hiện tại không đúng.', 400);
+    }
+    return res.json({
+        status: 'success',
+        valid: true,
+    });
+};
+
 // POST /api/auth/change-password
 const changePassword = async (req, res) => {
     await ensureAuthSecurityReady();
     const { currentPassword, newPassword, otp } = req.body || {};
 
-    if (!currentPassword || !newPassword || !otp) {
-        throw new AppError('Vui lòng nhập đầy đủ mật khẩu hiện tại, mật khẩu mới và mã OTP.', 400);
+    if (!currentPassword) {
+        throw new AppError('Vui lòng nhập mật khẩu hiện tại.', 400);
     }
 
     const validCurrent = await verifyPassword(String(currentPassword), req.authUser.password_hash);
     if (!validCurrent) {
         throw new AppError('Mật khẩu hiện tại không đúng.', 400);
+    }
+
+    if (!newPassword) {
+        throw new AppError('Vui lòng nhập mật khẩu mới.', 400);
     }
 
     if (String(currentPassword) === String(newPassword)) {
@@ -863,6 +905,10 @@ const changePassword = async (req, res) => {
     const pwCheck = validateStrongPassword(String(newPassword));
     if (!pwCheck.valid) {
         throw new AppError(pwCheck.message, 400);
+    }
+
+    if (!otp) {
+        throw new AppError('Vui lòng nhập mã OTP xác thực.', 400);
     }
 
     await verifyOtpForUser(req.authUser.user_id, 'CHANGE_PASSWORD', otp);
@@ -985,7 +1031,10 @@ const getActiveSessions = async (req, res) => {
         ipAddress: row.ip_address || '--',
         createdAt: row.create_at,
         expiresAt: row.expired_at,
-        isCurrent: Boolean(currentRefreshToken && row.token === currentRefreshToken),
+        isCurrent: Boolean(
+            (req.authSessionId && row.token_id === req.authSessionId) ||
+            (currentRefreshToken && row.token === currentRefreshToken)
+        ),
     }));
 
     return res.json({
@@ -1023,10 +1072,15 @@ const revokeSession = async (req, res) => {
 // POST /api/auth/sessions/revoke-others
 const revokeOtherSessions = async (req, res) => {
     const currentRefreshToken = String(req.body?.currentRefreshToken || req.headers['x-refresh-token'] || '').trim();
+    const excludeClause = req.authSessionId
+        ? { NOT: { token_id: req.authSessionId } }
+        : currentRefreshToken
+            ? { NOT: { token: currentRefreshToken } }
+            : {};
     const whereClause = {
         user_id: req.authUser.user_id,
         is_revoked: false,
-        ...(currentRefreshToken ? { NOT: { token: currentRefreshToken } } : {}),
+        ...excludeClause,
     };
 
     const result = await prisma.refresh_token.updateMany({
@@ -1056,6 +1110,7 @@ module.exports = {
     login,
     verifyLoginOtp,
     requestOtp,
+    verifyCurrentPassword,
     changePassword,
     setupTwoFactor,
     toggleTwoFactor,

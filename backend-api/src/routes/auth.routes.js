@@ -10,6 +10,7 @@ const {
     login,
     verifyLoginOtp,
     requestOtp,
+    verifyCurrentPassword,
     changePassword,
     setupTwoFactor,
     toggleTwoFactor,
@@ -27,6 +28,7 @@ router.post('/register', authRateLimiter, asyncHandler(register));
 router.post('/login', authRateLimiter, login);
 router.post('/verify-login-otp', authRateLimiter, asyncHandler(verifyLoginOtp));
 router.post('/request-otp', authRateLimiter, authenticateAccessToken, asyncHandler(requestOtp));
+router.post('/verify-current-password', authRateLimiter, authenticateAccessToken, asyncHandler(verifyCurrentPassword));
 router.post('/change-password', authenticateAccessToken, asyncHandler(changePassword));
 router.post('/security/2fa/setup', authenticateAccessToken, asyncHandler(setupTwoFactor));
 router.patch('/security/2fa', authenticateAccessToken, asyncHandler(toggleTwoFactor));

@@ -42,6 +42,14 @@ jest.mock('../src/services/dbSetupService', () => ({
     ensureAuthSecurityReady: jest.fn().mockResolvedValue(undefined),
 }));
 
+jest.mock('../src/services/emailService', () => ({
+    sendOtpEmail: jest.fn().mockResolvedValue(undefined),
+    isSmtpConfigured: jest.fn().mockReturnValue(true),
+}));
+
+const speakeasy = require('speakeasy');
+const { sendOtpEmail } = require('../src/services/emailService');
+
 process.env.JWT_ACCESS_SECRET = 'test-access-secret';
 process.env.JWT_REFRESH_SECRET = 'test-refresh-secret';
 
@@ -182,7 +190,8 @@ describe('Auth security & password policy', () => {
         );
     });
 
-    test('login returns otp_required when 2FA is enabled', async () => {
+    test('login returns otp_required with totp when Google Authenticator 2FA is enabled', async () => {
+        const secret = speakeasy.generateSecret({ length: 20 });
         prisma.app_user.findFirst.mockResolvedValue({
             user_id: 12,
             email: '2fa@test.com',
@@ -191,10 +200,9 @@ describe('Auth security & password policy', () => {
             status: 'ACTIVE',
             failed_login_attempts: 0,
             two_factor_enabled: true,
+            two_factor_secret: secret.base32,
             deleted_at: null,
         });
-        prisma.otp_verification.updateMany.mockResolvedValue({ count: 0 });
-        prisma.otp_verification.create.mockResolvedValue({});
 
         const res = createRes();
         await authController.login(
@@ -205,7 +213,77 @@ describe('Auth security & password policy', () => {
         expect(res.statusCode).toBe(200);
         expect(res.body.requiresOtp).toBe(true);
         expect(res.body.status).toBe('otp_required');
-        expect(prisma.otp_verification.create).toHaveBeenCalled();
+        expect(res.body.twoFactorMethod).toBe('totp');
+        expect(res.body.devOtp).toBeUndefined();
+
+        const validTotp = speakeasy.totp({ secret: secret.base32, encoding: 'base32' });
+        const verifyRes = createRes();
+        await authController.verifyLoginOtp(
+            { body: { email: '2fa@test.com', otp: validTotp }, headers: {}, ip: '127.0.0.1' },
+            verifyRes
+        );
+        expect(verifyRes.statusCode).toBe(200);
+        expect(verifyRes.body.status).toBe('success');
+        expect(verifyRes.body.accessToken).toBeDefined();
+    });
+
+    test('requestOtp sends real email OTP and never exposes devOtp in response', async () => {
+        prisma.otp_verification.updateMany.mockResolvedValue({ count: 0 });
+        prisma.otp_verification.create.mockResolvedValue({});
+
+        const res = createRes();
+        await authController.requestOtp(
+            { authUser: { user_id: 12, email: 'user@test.com', full_name: 'Test User' }, body: { purpose: 'CHANGE_PASSWORD' } },
+            res
+        );
+
+        expect(res.statusCode).toBe(200);
+        expect(res.body.status).toBe('success');
+        expect(res.body.devOtp).toBeUndefined();
+        expect(sendOtpEmail).toHaveBeenCalledWith(
+            expect.objectContaining({
+                to: 'user@test.com',
+                purpose: 'CHANGE_PASSWORD',
+                otpCode: expect.stringMatching(/^\d{6}$/),
+            })
+        );
+    });
+
+    test('setupTwoFactor and toggleTwoFactor enable Google Authenticator TOTP', async () => {
+        const setupRes = createRes();
+        await authController.setupTwoFactor(
+            { authUser: { user_id: 12, email: '2fa@test.com' } },
+            setupRes
+        );
+
+        expect(setupRes.statusCode).toBe(200);
+        expect(setupRes.body.qrCodeDataUrl).toMatch(/^data:image\/png;base64,/);
+        expect(setupRes.body.manualEntryKey).toBeTruthy();
+
+        const validTotp = speakeasy.totp({ secret: setupRes.body.manualEntryKey, encoding: 'base32' });
+        prisma.app_user.update.mockResolvedValue({
+            user_id: 12,
+            email: '2fa@test.com',
+            full_name: '2FA User',
+            status: 'ACTIVE',
+            two_factor_enabled: true,
+        });
+
+        const toggleRes = createRes();
+        await authController.toggleTwoFactor(
+            {
+                authUser: {
+                    user_id: 12,
+                    email: '2fa@test.com',
+                    two_factor_temp_secret: setupRes.body.manualEntryKey,
+                },
+                body: { enabled: true, otp: validTotp },
+            },
+            toggleRes
+        );
+
+        expect(toggleRes.statusCode).toBe(200);
+        expect(toggleRes.body.user.twoFactorEnabled).toBe(true);
     });
 
     test('adminUserController.updateUserLockStatus unlocks and resets failed attempts', async () => {

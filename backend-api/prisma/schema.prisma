@@ -23,6 +23,8 @@ model app_user {
   locked_reason         String?
   password_updated_at   DateTime?               @default(now()) @db.Timestamp(6)
   two_factor_enabled    Boolean?                @default(false)
+  two_factor_secret     String?                 @db.VarChar(255)
+  two_factor_temp_secret String?                @db.VarChar(255)
 
   user_roles            user_role[]
   refresh_tokens        refresh_token[]

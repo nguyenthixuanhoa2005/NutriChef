@@ -62,6 +62,12 @@ export const changePassword = async ({ currentPassword, newPassword, otp }) => {
 	});
 };
 
+export const setupTwoFactor = async () => {
+	return authRequest('/api/auth/security/2fa/setup', {
+		method: 'POST',
+	});
+};
+
 export const toggleTwoFactor = async ({ enabled, otp }) => {
 	return authRequest('/api/auth/security/2fa', {
 		method: 'PATCH',

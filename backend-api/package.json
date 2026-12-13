@@ -26,8 +26,11 @@
     "form-data": "^4.0.5",
     "jsonwebtoken": "^9.0.3",
     "multer": "^2.0.2",
+    "nodemailer": "^10.6.6",
     "pg": "^8.16.3",
-    "pip": "^0.0.1"
+    "pip": "^0.0.1",
+    "qrcode": "^1.5.4",
+    "speakeasy": "^2.0.0"
   },
   "devDependencies": {
     "jest": "^30.2.0",

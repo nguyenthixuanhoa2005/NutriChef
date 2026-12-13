@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import { Alert, Image, Linking, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 import { AppButton, AppInput, AppModal, COLORS, THEME } from '../root';
 import PasswordChecklist, { isStrongPassword } from './PasswordChecklist';
@@ -10,6 +10,7 @@ import {
   requestSecurityOtp,
   revokeOtherSessions,
   revokeSession,
+  setupTwoFactor,
   toggleTwoFactor,
 } from '../services/authApi';
 import { getFriendlyErrorMessage } from '../utils/errorMessages';
@@ -18,7 +19,7 @@ export default function AccountSecurityModal({ visible, onClose, user, onUserUpd
   const [twoFactorEnabled, setTwoFactorEnabled] = useState(Boolean(user?.twoFactorEnabled));
   const [pending2FA, setPending2FA] = useState(null);
   const [twoFactorOtp, setTwoFactorOtp] = useState('');
-  const [twoFactorDevOtp, setTwoFactorDevOtp] = useState('');
+  const [totpSetup, setTotpSetup] = useState(null);
   const [loading2FA, setLoading2FA] = useState(false);
 
   const [currentPassword, setCurrentPassword] = useState('');
@@ -26,7 +27,7 @@ export default function AccountSecurityModal({ visible, onClose, user, onUserUpd
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPasswords, setShowPasswords] = useState(false);
   const [pwOtp, setPwOtp] = useState('');
-  const [pwDevOtp, setPwDevOtp] = useState('');
+  const [emailOtpSentMessage, setEmailOtpSentMessage] = useState('');
   const [loadingOtp, setLoadingOtp] = useState(false);
   const [loadingPw, setLoadingPw] = useState(false);
   const [sessions, setSessions] = useState([]);
@@ -52,12 +53,12 @@ export default function AccountSecurityModal({ visible, onClose, user, onUserUpd
       setTwoFactorEnabled(Boolean(user?.twoFactorEnabled));
       setPending2FA(null);
       setTwoFactorOtp('');
-      setTwoFactorDevOtp('');
+      setTotpSetup(null);
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
       setPwOtp('');
-      setPwDevOtp('');
+      setEmailOtpSentMessage('');
       loadSecurityData();
     }
   }, [visible, user?.twoFactorEnabled]);
@@ -91,13 +92,20 @@ export default function AccountSecurityModal({ visible, onClose, user, onUserUpd
   const handleToggle2FASwitch = async (nextValue) => {
     try {
       setLoading2FA(true);
-      const purpose = nextValue ? 'ENABLE_2FA' : 'DISABLE_2FA';
-      const res = await requestSecurityOtp(purpose);
+      if (nextValue) {
+        const res = await setupTwoFactor();
+        setTotpSetup({
+          qrCodeDataUrl: res?.qrCodeDataUrl || '',
+          manualEntryKey: res?.manualEntryKey || '',
+          otpauthUrl: res?.otpauthUrl || '',
+        });
+      } else {
+        setTotpSetup(null);
+      }
       setPending2FA(nextValue);
       setTwoFactorOtp('');
-      setTwoFactorDevOtp(res?.devOtp ? String(res.devOtp) : '');
     } catch (error) {
-      Alert.alert('Lỗi', getFriendlyErrorMessage(error, 'Không thể gửi mã OTP xác thực 2 bước.'));
+      Alert.alert('Lỗi', getFriendlyErrorMessage(error, 'Không thể khởi tạo xác thực Google Authenticator.'));
     } finally {
       setLoading2FA(false);
     }
@@ -105,7 +113,7 @@ export default function AccountSecurityModal({ visible, onClose, user, onUserUpd
 
   const handleConfirm2FA = async () => {
     if (!/^\d{6}$/.test(twoFactorOtp.trim())) {
-      Alert.alert('Thiếu mã OTP', 'Vui lòng nhập đúng mã OTP 6 chữ số.');
+      Alert.alert('Thiếu mã xác thực', 'Vui lòng nhập đúng mã 6 chữ số từ Google Authenticator.');
       return;
     }
 
@@ -118,13 +126,13 @@ export default function AccountSecurityModal({ visible, onClose, user, onUserUpd
       setTwoFactorEnabled(Boolean(pending2FA));
       setPending2FA(null);
       setTwoFactorOtp('');
-      setTwoFactorDevOtp('');
+      setTotpSetup(null);
       if (res?.user && typeof onUserUpdated === 'function') {
         onUserUpdated(res.user);
       }
       Alert.alert('Thành công', res?.message || 'Đã cập nhật xác thực 2 bước.');
     } catch (error) {
-      Alert.alert('Lỗi', getFriendlyErrorMessage(error, 'Mã OTP không đúng hoặc đã hết hạn.'));
+      Alert.alert('Lỗi', getFriendlyErrorMessage(error, 'Mã Google Authenticator không đúng hoặc đã hết hạn.'));
     } finally {
       setLoading2FA(false);
     }
@@ -134,10 +142,11 @@ export default function AccountSecurityModal({ visible, onClose, user, onUserUpd
     try {
       setLoadingOtp(true);
       const res = await requestSecurityOtp('CHANGE_PASSWORD');
-      setPwDevOtp(res?.devOtp ? String(res.devOtp) : '');
-      Alert.alert('Đã gửi OTP', 'Mã OTP 6 số có hiệu lực trong 5 phút.');
+      const msg = res?.message || `Đã gửi mã OTP 6 số tới email ${user?.email || 'đăng ký'}.`;
+      setEmailOtpSentMessage(msg);
+      Alert.alert('Đã gửi OTP qua Email', msg);
     } catch (error) {
-      Alert.alert('Lỗi', getFriendlyErrorMessage(error, 'Không thể tạo mã OTP.'));
+      Alert.alert('Lỗi', getFriendlyErrorMessage(error, 'Không thể gửi mã OTP qua email.'));
     } finally {
       setLoadingOtp(false);
     }
@@ -212,9 +221,9 @@ export default function AccountSecurityModal({ visible, onClose, user, onUserUpd
         <View style={styles.sectionCard}>
           <View style={styles.rowBetween}>
             <View style={styles.rowInfo}>
-              <Text style={styles.sectionTitle}>Xác thực 2 bước (O2Auth / OTP)</Text>
+              <Text style={styles.sectionTitle}>Xác thực 2 bước (O2Auth - Google Authenticator)</Text>
               <Text style={styles.sectionSub}>
-                Yêu cầu nhập mã OTP 6 số mỗi khi đăng nhập
+                Yêu cầu mã TOTP 6 số từ Google Authenticator mỗi khi đăng nhập
               </Text>
             </View>
             <Switch
@@ -228,14 +237,44 @@ export default function AccountSecurityModal({ visible, onClose, user, onUserUpd
 
           {pending2FA !== null ? (
             <View style={styles.otpConfirmBox}>
-              <Text style={styles.otpConfirmLabel}>
-                Nhập mã OTP để {pending2FA ? 'BẬT' : 'TẮT'} xác thực 2 bước:
-              </Text>
-              {twoFactorDevOtp ? (
-                <Text style={styles.devOtpText}>Mã OTP: {twoFactorDevOtp}</Text>
-              ) : null}
+              {pending2FA && totpSetup ? (
+                <View style={styles.totpSetupBox}>
+                  <Text style={styles.otpConfirmLabel}>
+                    1. Quét mã QR bằng Google Authenticator (hoặc nhập khóa thủ công):
+                  </Text>
+                  {totpSetup.qrCodeDataUrl ? (
+                    <View style={styles.qrWrap}>
+                      <Image source={{ uri: totpSetup.qrCodeDataUrl }} style={styles.qrImage} />
+                    </View>
+                  ) : null}
+                  {totpSetup.manualEntryKey ? (
+                    <View style={styles.secretKeyBox}>
+                      <Text style={styles.secretKeyLabel}>Khóa thiết lập (nhấn giữ để sao chép):</Text>
+                      <Text selectable style={styles.secretKeyValue}>{totpSetup.manualEntryKey}</Text>
+                    </View>
+                  ) : null}
+                  {totpSetup.otpauthUrl ? (
+                    <Pressable
+                      style={styles.openAuthBtn}
+                      onPress={() => Linking.openURL(totpSetup.otpauthUrl).catch(() => {
+                        Alert.alert('Thông báo', 'Không tìm thấy ứng dụng Google Authenticator. Vui lòng quét QR hoặc nhập khóa thủ công.');
+                      })}
+                    >
+                      <Feather name="external-link" size={14} color={COLORS.primaryDark} />
+                      <Text style={styles.openAuthText}>Mở nhanh Google Authenticator</Text>
+                    </Pressable>
+                  ) : null}
+                  <Text style={styles.otpConfirmLabel}>
+                    2. Nhập mã 6 số hiển thị trên Google Authenticator:
+                  </Text>
+                </View>
+              ) : (
+                <Text style={styles.otpConfirmLabel}>
+                  Nhập mã 6 số từ Google Authenticator để TẮT xác thực 2 bước:
+                </Text>
+              )}
               <AppInput
-                placeholder="Nhập 6 số OTP"
+                placeholder="Nhập 6 số Google Authenticator"
                 value={twoFactorOtp}
                 onChangeText={setTwoFactorOtp}
                 keyboardType="number-pad"
@@ -244,7 +283,10 @@ export default function AccountSecurityModal({ visible, onClose, user, onUserUpd
               <View style={styles.otpActionsRow}>
                 <Pressable
                   style={styles.cancelSmallBtn}
-                  onPress={() => setPending2FA(null)}
+                  onPress={() => {
+                    setPending2FA(null);
+                    setTotpSetup(null);
+                  }}
                 >
                   <Text style={styles.cancelSmallText}>Hủy</Text>
                 </Pressable>
@@ -315,9 +357,9 @@ export default function AccountSecurityModal({ visible, onClose, user, onUserUpd
             </Pressable>
           </View>
 
-          {pwDevOtp ? (
+          {emailOtpSentMessage ? (
             <View style={styles.devOtpBanner}>
-              <Text style={styles.devOtpText}>Mã OTP của bạn: {pwDevOtp}</Text>
+              <Text style={styles.emailSentText}>{emailOtpSentMessage}</Text>
             </View>
           ) : null}
 
@@ -535,11 +577,65 @@ const styles = StyleSheet.create({
     marginBottom: 10,
     alignItems: 'center',
   },
-  devOtpText: {
-    fontSize: 13,
+  emailSentText: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: COLORS.primaryDark,
+    textAlign: 'center',
+  },
+  totpSetupBox: {
+    marginBottom: 8,
+  },
+  qrWrap: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: COLORS.white,
+    borderRadius: 12,
+    padding: 10,
+    marginVertical: 8,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  qrImage: {
+    width: 170,
+    height: 170,
+  },
+  secretKeyBox: {
+    backgroundColor: COLORS.white,
+    borderRadius: 8,
+    padding: 10,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    marginBottom: 8,
+  },
+  secretKeyLabel: {
+    fontSize: 11.5,
+    color: COLORS.textMuted,
+    marginBottom: 3,
+  },
+  secretKeyValue: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: COLORS.textHeading,
+    letterSpacing: 1,
+  },
+  openAuthBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: COLORS.primarySoft,
+    borderWidth: 1,
+    borderColor: COLORS.primaryBorder,
+    borderRadius: 10,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    marginBottom: 10,
+  },
+  openAuthText: {
+    fontSize: 12.5,
     fontWeight: '700',
     color: COLORS.primaryDark,
-    marginBottom: 4,
   },
   submitBtn: {
     marginTop: 4,

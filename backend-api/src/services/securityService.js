@@ -141,6 +141,36 @@ const getUserSecurityAlerts = async (userId) => {
         }
     }
 
+    try {
+        if (prisma?.system_security_log?.findMany && (distinctIps.size > 0 || distinctDevices.size > 0)) {
+            const orFilters = [];
+            if (distinctIps.size > 0) {
+                orFilters.push({ ip_address: { in: Array.from(distinctIps) } });
+            }
+            if (distinctDevices.size > 0) {
+                orFilters.push({ device_info: { in: Array.from(distinctDevices) } });
+            }
+            const sysEvents = await prisma.system_security_log.findMany({
+                where: {
+                    created_at: { gte: new Date(oneDayAgo) },
+                    OR: orFilters,
+                },
+                orderBy: { created_at: 'desc' },
+                take: 5,
+            });
+            if (sysEvents.length > 0) {
+                alerts.push({
+                    level: 'danger',
+                    code: 'SYSTEM_SECURITY_ANOMALY',
+                    title: `Hệ thống ghi nhận ${sysEvents.length} cảnh báo bất thường (Rate Limit / DDoS) từ IP hoặc thiết bị của bạn`,
+                    detail: sysEvents[0].detail || `Sự kiện gần nhất: ${sysEvents[0].event_type}`,
+                });
+            }
+        }
+    } catch (_) {
+        // Ignore if system_security_log is unavailable
+    }
+
     return {
         alerts,
         recentLogins: logs.slice(0, 10),

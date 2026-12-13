@@ -11,6 +11,7 @@ const {
     verifyLoginOtp,
     requestOtp,
     changePassword,
+    setupTwoFactor,
     toggleTwoFactor,
     getActiveSessions,
     revokeSession,
@@ -27,6 +28,7 @@ router.post('/login', authRateLimiter, login);
 router.post('/verify-login-otp', authRateLimiter, asyncHandler(verifyLoginOtp));
 router.post('/request-otp', authRateLimiter, authenticateAccessToken, asyncHandler(requestOtp));
 router.post('/change-password', authenticateAccessToken, asyncHandler(changePassword));
+router.post('/security/2fa/setup', authenticateAccessToken, asyncHandler(setupTwoFactor));
 router.patch('/security/2fa', authenticateAccessToken, asyncHandler(toggleTwoFactor));
 router.get('/security/alerts', authenticateAccessToken, asyncHandler(getSecurityAlerts));
 router.get('/sessions', authenticateAccessToken, asyncHandler(getActiveSessions));

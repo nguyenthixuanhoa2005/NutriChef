@@ -2,11 +2,14 @@
 
 const bcrypt = require('bcryptjs');
 const axios = require('axios');
+const speakeasy = require('speakeasy');
+const QRCode = require('qrcode');
 const { prisma } = require('../config/db');
 const AppError = require('../errors/AppError');
 const { issueTokenPair, verifyPassword } = require('../middlewares/auth');
 const { sanitizeUser, getUserRoles, ensureUserRoleAssigned } = require('../services/authService');
 const { ensureAuthSecurityReady } = require('../services/dbSetupService');
+const { sendOtpEmail } = require('../services/emailService');
 const {
     getClientIp,
     extractDeviceName,
@@ -102,6 +105,25 @@ const verifyOtpForUser = async (userId, purpose, otpInput) => {
         where: { otp_id: row.otp_id },
         data: { is_used: true },
     });
+};
+
+const verifyTotpCode = (secret, token) => {
+    const normalized = String(token || '').trim();
+    if (!/^\d{6}$/.test(normalized)) {
+        throw new AppError('Mã xác thực Google Authenticator phải gồm đúng 6 chữ số.', 400);
+    }
+    if (!secret) {
+        throw new AppError('Tài khoản chưa thiết lập khóa Google Authenticator. Vui lòng quét lại mã QR.', 400);
+    }
+    const isValid = speakeasy.totp.verify({
+        secret,
+        encoding: 'base32',
+        token: normalized,
+        window: 1,
+    });
+    if (!isValid) {
+        throw new AppError('Mã Google Authenticator không chính xác hoặc đã hết hạn.', 400);
+    }
 };
 
 // POST /api/auth/register
@@ -243,6 +265,7 @@ const login = async (req, res) => {
                 password_updated_at: true,
                 create_at: true,
                 two_factor_enabled: true,
+                two_factor_secret: true,
                 deleted_at: true,
             },
         });
@@ -364,23 +387,46 @@ const login = async (req, res) => {
             });
         }
 
-        // O2Auth / 2FA OTP check if enabled
+        // O2Auth / 2FA check if enabled
         if (user.two_factor_enabled) {
+            if (user.two_factor_secret) {
+                await recordLoginHistory({
+                    userId: user.user_id,
+                    email: normalizedEmail,
+                    req,
+                    isSuccess: true,
+                    failureReason: 'Chờ xác thực O2Auth (Google Authenticator)',
+                });
+                return res.json({
+                    status: 'otp_required',
+                    requiresOtp: true,
+                    twoFactorMethod: 'totp',
+                    email: user.email,
+                    message: 'Tài khoản đang bật xác thực 2 bước (Google Authenticator). Vui lòng mở Google Authenticator và nhập mã 6 số.',
+                });
+            }
+
             const { otpCode, expiresInSeconds } = await createOtpForUser(user.user_id, 'LOGIN_2FA');
+            await sendOtpEmail({
+                to: user.email,
+                otpCode,
+                purpose: 'LOGIN_2FA',
+                fullName: user.full_name,
+            });
             await recordLoginHistory({
                 userId: user.user_id,
                 email: normalizedEmail,
                 req,
                 isSuccess: true,
-                failureReason: 'Chờ xác thực OTP 2FA',
+                failureReason: 'Chờ xác thực OTP Email 2FA',
             });
             return res.json({
                 status: 'otp_required',
                 requiresOtp: true,
+                twoFactorMethod: 'email',
                 email: user.email,
                 expiresInSeconds,
-                message: 'Tài khoản đang bật xác thực 2 bước (OTP). Vui lòng nhập mã OTP 6 số để đăng nhập.',
-                devOtp: otpCode,
+                message: `Tài khoản đang bật xác thực 2 bước. Mã OTP 6 số đã được gửi tới email ${user.email}.`,
             });
         }
 
@@ -733,6 +779,7 @@ const verifyLoginOtp = async (req, res) => {
             status: true,
             equipped_title: true,
             two_factor_enabled: true,
+            two_factor_secret: true,
             password_updated_at: true,
             create_at: true,
             deleted_at: true,
@@ -743,7 +790,11 @@ const verifyLoginOtp = async (req, res) => {
         throw new AppError('Tài khoản không tồn tại hoặc đã bị khóa.', 401);
     }
 
-    await verifyOtpForUser(user.user_id, 'LOGIN_2FA', otp);
+    if (user.two_factor_secret) {
+        verifyTotpCode(user.two_factor_secret, otp);
+    } else {
+        await verifyOtpForUser(user.user_id, 'LOGIN_2FA', otp);
+    }
     const anomaly = await detectLoginAnomaly({
         userId: user.user_id,
         ipAddress: getClientIp(req),
@@ -777,12 +828,17 @@ const requestOtp = async (req, res) => {
     }
 
     const { otpCode, expiresInSeconds } = await createOtpForUser(req.authUser.user_id, purpose);
+    await sendOtpEmail({
+        to: req.authUser.email,
+        otpCode,
+        purpose,
+        fullName: req.authUser.full_name,
+    });
     return res.json({
         status: 'success',
         purpose,
         expiresInSeconds,
-        message: 'Đã tạo mã OTP xác thực (hiệu lực 5 phút).',
-        devOtp: otpCode,
+        message: `Đã gửi mã OTP xác thực đến email ${req.authUser.email} (hiệu lực 5 phút).`,
     });
 };
 
@@ -828,6 +884,30 @@ const changePassword = async (req, res) => {
     });
 };
 
+// POST /api/auth/security/2fa/setup
+const setupTwoFactor = async (req, res) => {
+    await ensureAuthSecurityReady();
+    const secret = speakeasy.generateSecret({
+        name: `AppGoiY (${req.authUser.email})`,
+        issuer: 'AppGoiY',
+        length: 20,
+    });
+
+    await prisma.app_user.update({
+        where: { user_id: req.authUser.user_id },
+        data: { two_factor_temp_secret: secret.base32 },
+    });
+
+    const qrCodeDataUrl = await QRCode.toDataURL(secret.otpauth_url);
+    return res.json({
+        status: 'success',
+        qrCodeDataUrl,
+        manualEntryKey: secret.base32,
+        otpauthUrl: secret.otpauth_url,
+        message: 'Quét mã QR bằng Google Authenticator, sau đó nhập mã 6 số để bật xác thực 2 bước.',
+    });
+};
+
 // PATCH /api/auth/security/2fa
 const toggleTwoFactor = async (req, res) => {
     await ensureAuthSecurityReady();
@@ -835,14 +915,29 @@ const toggleTwoFactor = async (req, res) => {
     const otp = req.body?.otp;
 
     if (!otp) {
-        throw new AppError('Vui lòng nhập mã OTP để xác nhận thay đổi bảo mật 2 lớp.', 400);
+        throw new AppError('Vui lòng nhập mã 6 số từ Google Authenticator để xác nhận.', 400);
     }
 
-    await verifyOtpForUser(req.authUser.user_id, enabled ? 'ENABLE_2FA' : 'DISABLE_2FA', otp);
+    let nextSecret = req.authUser.two_factor_secret || null;
+    if (enabled) {
+        const tempSecret = req.authUser.two_factor_temp_secret;
+        verifyTotpCode(tempSecret, otp);
+        nextSecret = tempSecret;
+    } else if (req.authUser.two_factor_secret) {
+        verifyTotpCode(req.authUser.two_factor_secret, otp);
+        nextSecret = null;
+    } else {
+        await verifyOtpForUser(req.authUser.user_id, 'DISABLE_2FA', otp);
+        nextSecret = null;
+    }
 
     const updated = await prisma.app_user.update({
         where: { user_id: req.authUser.user_id },
-        data: { two_factor_enabled: enabled },
+        data: {
+            two_factor_enabled: enabled,
+            two_factor_secret: nextSecret,
+            two_factor_temp_secret: null,
+        },
         select: {
             user_id: true,
             email: true,
@@ -859,7 +954,7 @@ const toggleTwoFactor = async (req, res) => {
     const roles = await getUserRoles(req.authUser.user_id);
     return res.json({
         status: 'success',
-        message: enabled ? 'Đã bật xác thực 2 bước (O2Auth / OTP).' : 'Đã tắt xác thực 2 bước.',
+        message: enabled ? 'Đã bật xác thực 2 bước (Google Authenticator).' : 'Đã tắt xác thực 2 bước.',
         user: sanitizeUser(updated, roles),
     });
 };
@@ -962,6 +1057,7 @@ module.exports = {
     verifyLoginOtp,
     requestOtp,
     changePassword,
+    setupTwoFactor,
     toggleTwoFactor,
     getActiveSessions,
     revokeSession,

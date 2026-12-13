@@ -63,7 +63,9 @@ create table app_user(
 	locked_at timestamp default null,
 	locked_reason text default null,
 	password_updated_at timestamp default current_timestamp,
-	two_factor_enabled boolean default false
+	two_factor_enabled boolean default false,
+	two_factor_secret varchar(255) default null,
+	two_factor_temp_secret varchar(255) default null
 );
 create table role (
 	role_id serial primary key, 

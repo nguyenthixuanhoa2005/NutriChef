@@ -108,6 +108,10 @@ export default function AdminUsersScreen({
   const [userAnomalies, setUserAnomalies] = useState([]);
   const [userLoginLogs, setUserLoginLogs] = useState([]);
   const [lockSubmitting, setLockSubmitting] = useState(false);
+  const [sysSecurityVisible, setSysSecurityVisible] = useState(false);
+  const [loadingSysSecurity, setLoadingSysSecurity] = useState(false);
+  const [bannedClients, setBannedClients] = useState([]);
+  const [systemEvents, setSystemEvents] = useState([]);
 
   const [formData, setFormData] = useState({ full_name: '', email: '', password: '', role: 'user' });
   const [errors, setErrors] = useState({});
@@ -214,6 +218,36 @@ export default function AdminUsersScreen({
         },
       },
     ]);
+  };
+
+  const handleOpenSystemSecurity = async () => {
+    try {
+      setSysSecurityVisible(true);
+      setLoadingSysSecurity(true);
+      const res = await authRequest('/api/admin/users/security/system-logs');
+      setBannedClients(Array.isArray(res?.bannedClients) ? res.bannedClients : []);
+      setSystemEvents(Array.isArray(res?.recentEvents) ? res.recentEvents : []);
+    } catch (error) {
+      Alert.alert('Lỗi', getFriendlyErrorMessage(error, 'Không thể tải log bảo mật hệ thống.'));
+    } finally {
+      setLoadingSysSecurity(false);
+    }
+  };
+
+  const handleUnbanClient = async (key) => {
+    try {
+      setLoadingSysSecurity(true);
+      const res = await authRequest('/api/admin/users/security/unban', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key }),
+      });
+      Alert.alert('Thành công', res?.message || 'Đã gỡ chặn thành công.');
+      await handleOpenSystemSecurity();
+    } catch (error) {
+      Alert.alert('Lỗi', getFriendlyErrorMessage(error, 'Không thể gỡ chặn IP/thiết bị.'));
+      setLoadingSysSecurity(false);
+    }
   };
 
   const handleOpenUserDetails = async (targetUser) => {
@@ -343,6 +377,12 @@ export default function AdminUsersScreen({
           style={styles.filterRow}
         />
 
+        <Pressable style={styles.sysSecurityBtn} onPress={handleOpenSystemSecurity}>
+          <Feather name="shield" size={15} color={COLORS.adminDark} />
+          <Text style={styles.sysSecurityBtnText}>Giám sát DDoS, Rate Limit & Log hệ thống</Text>
+          <Feather name="chevron-right" size={16} color={COLORS.adminDark} />
+        </Pressable>
+
         {loading && users.length === 0 ? (
           <LoadingState color={COLORS.admin} />
         ) : (
@@ -428,6 +468,63 @@ export default function AdminUsersScreen({
           </Pressable>
         </View>
         <View style={{ height: 16 }} />
+      </AppModal>
+
+      <AppModal
+        visible={sysSecurityVisible}
+        onClose={() => setSysSecurityVisible(false)}
+        title="Giám sát bảo mật hệ thống"
+        variant="bottom"
+        scrollable
+      >
+        {loadingSysSecurity ? (
+          <LoadingState color={COLORS.admin} />
+        ) : (
+          <View style={styles.sysModalBody}>
+            <Text style={styles.detailSectionTitle}>
+              IP / Thiết bị đang bị chặn ({bannedClients.length})
+            </Text>
+            {bannedClients.length === 0 ? (
+              <Text style={styles.securitySafeText}>Không có thiết bị hoặc IP nào đang bị chặn.</Text>
+            ) : (
+              bannedClients.map((b) => (
+                <View key={b.key} style={styles.banRow}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.logReason}>{b.key}</Text>
+                    <Text style={styles.logMeta}>
+                      IP: {b.ip} • {b.reason} ({b.requestCount} req)
+                    </Text>
+                  </View>
+                  <Pressable style={styles.unbanBtn} onPress={() => handleUnbanClient(b.key)}>
+                    <Text style={styles.unbanBtnText}>Gỡ chặn</Text>
+                  </Pressable>
+                </View>
+              ))
+            )}
+
+            <Text style={[styles.detailSectionTitle, { marginTop: 14 }]}>
+              Log bất thường hệ thống ({systemEvents.length})
+            </Text>
+            {systemEvents.length === 0 ? (
+              <Text style={styles.detailEmptyText}>Chưa ghi nhận sự kiện bất thường nào.</Text>
+            ) : (
+              systemEvents.map((ev, idx) => (
+                <View key={ev.log_id || idx} style={styles.detailRecipeItem}>
+                  <Text style={styles.detailRecipeTitle}>
+                    [{ev.event_type || ev.type}] {ev.path || '--'}
+                  </Text>
+                  <Text style={styles.detailRecipeMeta}>{ev.detail || '--'}</Text>
+                  <Text style={styles.logMeta}>
+                    IP: {ev.ip_address || ev.ip || '--'} •{' '}
+                    {ev.created_at || ev.timestamp
+                      ? new Date(ev.created_at || ev.timestamp).toLocaleString('vi-VN')
+                      : '--'}
+                  </Text>
+                </View>
+              ))
+            )}
+          </View>
+        )}
       </AppModal>
 
       <AppModal
@@ -707,4 +804,48 @@ const styles = StyleSheet.create({
   detailRecipeTitle: { flex: 1, fontSize: 14, fontWeight: '700', color: COLORS.text },
   detailRecipeMeta: { fontSize: 12, color: COLORS.textMuted, marginTop: 4 },
   detailEmptyText: { textAlign: 'center', color: COLORS.textPlaceholder, marginTop: 24, fontSize: 13 },
+  sysSecurityBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: COLORS.adminSoft,
+    borderWidth: 1,
+    borderColor: COLORS.adminBorder || COLORS.border,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginHorizontal: 16,
+    marginBottom: 10,
+    gap: 8,
+  },
+  sysSecurityBtnText: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '700',
+    color: COLORS.adminDark,
+  },
+  sysModalBody: { paddingBottom: 16 },
+  banRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    backgroundColor: '#fef2f2',
+    borderWidth: 1,
+    borderColor: '#fecaca',
+    borderRadius: 10,
+    padding: 10,
+    marginTop: 6,
+  },
+  unbanBtn: {
+    backgroundColor: COLORS.success,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  unbanBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: COLORS.white,
+  },
 });

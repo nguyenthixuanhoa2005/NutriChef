@@ -203,7 +203,9 @@ const ensureAuthSecurityReady = async () => {
         ADD COLUMN IF NOT EXISTS locked_at TIMESTAMP,
         ADD COLUMN IF NOT EXISTS locked_reason TEXT,
         ADD COLUMN IF NOT EXISTS password_updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        ADD COLUMN IF NOT EXISTS two_factor_enabled BOOLEAN DEFAULT FALSE
+        ADD COLUMN IF NOT EXISTS two_factor_enabled BOOLEAN DEFAULT FALSE,
+        ADD COLUMN IF NOT EXISTS two_factor_secret VARCHAR(255),
+        ADD COLUMN IF NOT EXISTS two_factor_temp_secret VARCHAR(255)
     `);
 
     await prisma.$executeRawUnsafe(`

@@ -140,6 +140,8 @@ const authenticateAccessToken = async (req, res, next) => {
                       status: true,
                       equipped_title: true,
                       two_factor_enabled: true,
+                      two_factor_secret: true,
+                      two_factor_temp_secret: true,
                       password_updated_at: true,
                       create_at: true,
                       deleted_at: true,

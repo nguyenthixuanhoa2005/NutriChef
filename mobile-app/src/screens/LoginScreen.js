@@ -28,7 +28,7 @@ export default function LoginScreen({ onClose, onLoginSuccess, onNavigateRegiste
   const [noticeVisible, setNoticeVisible] = useState(false);
   const [otpModalVisible, setOtpModalVisible] = useState(false);
   const [otpCode, setOtpCode] = useState('');
-  const [devOtpHint, setDevOtpHint] = useState('');
+  const [twoFactorMethod, setTwoFactorMethod] = useState('totp');
 
   const showNotice = (message) => {
     const content = String(message || '').trim();
@@ -133,7 +133,7 @@ export default function LoginScreen({ onClose, onLoginSuccess, onNavigateRegiste
 
       if (response?.requiresOtp) {
         setOtpCode('');
-        setDevOtpHint(response.devOtp ? String(response.devOtp) : '');
+        setTwoFactorMethod(response?.twoFactorMethod || 'totp');
         setOtpModalVisible(true);
         return;
       }
@@ -340,16 +340,13 @@ export default function LoginScreen({ onClose, onLoginSuccess, onNavigateRegiste
       <AppModal
         visible={otpModalVisible}
         onClose={() => setOtpModalVisible(false)}
-        title="Xác thực OTP 2 bước"
+        title={twoFactorMethod === 'totp' ? 'Xác thực Google Authenticator' : 'Xác thực OTP qua Email'}
       >
         <Text style={styles.otpSubtitle}>
-          Tài khoản của bạn đã bật bảo mật O2Auth/OTP. Nhập mã OTP 6 số để hoàn tất đăng nhập.
+          {twoFactorMethod === 'totp'
+            ? 'Tài khoản của bạn đã bật O2Auth. Vui lòng mở ứng dụng Google Authenticator và nhập mã 6 số để đăng nhập.'
+            : `Mã OTP 6 số đã được gửi tới email ${email.trim().toLowerCase()}. Vui lòng kiểm tra hộp thư để hoàn tất đăng nhập.`}
         </Text>
-        {devOtpHint ? (
-          <View style={styles.devOtpBox}>
-            <Text style={styles.devOtpText}>Mã OTP của bạn: {devOtpHint}</Text>
-          </View>
-        ) : null}
         <AppInput
           label="Mã OTP (6 chữ số)"
           icon="shield"
@@ -453,21 +450,6 @@ const styles = StyleSheet.create({
     lineHeight: 19,
     color: COLORS.textSecondary,
     marginBottom: 12,
-  },
-  devOtpBox: {
-    backgroundColor: COLORS.primarySoft,
-    borderWidth: 1,
-    borderColor: COLORS.primaryBorder,
-    borderRadius: 10,
-    paddingVertical: 8,
-    paddingHorizontal: 12,
-    marginBottom: 12,
-    alignItems: 'center',
-  },
-  devOtpText: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: COLORS.primaryDark,
   },
   otpConfirmBtn: {
     marginTop: 6,

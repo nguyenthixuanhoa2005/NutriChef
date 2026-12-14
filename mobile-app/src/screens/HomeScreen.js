@@ -1209,6 +1209,7 @@ export default function HomeScreen({
                 selectedKey={selectedDishFilter}
                 onSelect={setSelectedDishFilter}
                 style={styles.filterChipsWrap}
+                contentContainerStyle={styles.filterChipsContent}
               />
 
               {!loadingInitial && spotlightRecipes.length > 0 ? (
@@ -1716,7 +1717,13 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   filterChipsWrap: {
-    marginBottom: 14,
+    marginHorizontal: -14,
+    marginTop: -4,
+    marginBottom: 10,
+  },
+  filterChipsContent: {
+    paddingHorizontal: 14,
+    paddingVertical: 6,
   },
   spotlightSection: {
     marginBottom: 18,

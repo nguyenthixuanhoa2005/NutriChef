@@ -1,6 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Platform, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 
+const PagerSlot = React.memo(function PagerSlot({ page, isActive, index, width, mounted }) {
+  return (
+    <View style={[styles.pageSlot, { width }]}>
+      {mounted ? page.render({ isActive, index }) : null}
+    </View>
+  );
+});
+
 /**
  * Horizontal swipeable tab pager backed by native paging ScrollView.
  * Mounts tabs lazily on visit or drag start so startup stays light and stable
@@ -206,9 +214,14 @@ export default function HorizontalTabPager({
         contentContainerStyle={styles.pagerContent}
       >
         {pages.map((page, index) => (
-          <View key={page.key} style={[styles.pageSlot, { width: pageWidth }]}>
-            {mountedSet.has(index) ? page.render({ isActive: index === activeIndex, index }) : null}
-          </View>
+          <PagerSlot
+            key={page.key}
+            page={page}
+            isActive={index === activeIndex}
+            index={index}
+            width={pageWidth}
+            mounted={mountedSet.has(index)}
+          />
         ))}
       </ScrollView>
     </View>

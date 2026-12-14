@@ -161,6 +161,7 @@ export default function App() {
   useEffect(() => {
     setPreviewPagerKey(null);
     setAccountMenuOpen(false);
+    setPagerSwipeLocked(false);
   }, [activeScreen, accountSessionKey]);
 
   const MAX_FREE_USAGE = 3;

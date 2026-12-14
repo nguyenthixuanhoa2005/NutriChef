@@ -75,11 +75,20 @@ const parseIngredientText = (value) => {
     });
 };
 
+const normalizeExactText = (value) =>
+  String(value || '')
+    .toLowerCase()
+    .normalize('NFC')
+    .replace(/[^\w\s\u00C0-\u1EF9]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
 const normalizeText = (value) =>
   String(value || '')
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
     .replace(/[^a-z0-9\s]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -97,19 +106,20 @@ const CLASSIFIER_PREFIXES = new Set([
   'hat',
 ]);
 
-const stripClassifierPrefixes = (value) => {
-  const tokens = normalizeText(value).split(' ').filter(Boolean);
-  while (tokens.length > 1 && CLASSIFIER_PREFIXES.has(tokens[0])) {
+const stripClassifierPrefixes = (value, keepAccents = false) => {
+  const cleaned = keepAccents ? normalizeExactText(value) : normalizeText(value);
+  const tokens = cleaned.split(' ').filter(Boolean);
+  while (tokens.length > 1 && CLASSIFIER_PREFIXES.has(normalizeText(tokens[0]))) {
     tokens.shift();
   }
 
   return tokens.join(' ');
 };
 
-const toKeywordTerms = (value) =>
+const toKeywordTerms = (value, keepAccents = false) =>
   String(value || '')
     .split(/[\n,;|]+/)
-    .map((part) => normalizeText(part))
+    .map((part) => (keepAccents ? normalizeExactText(part) : normalizeText(part)))
     .filter(Boolean);
 
 const parseStepList = (stepsJson) => {
@@ -734,63 +744,138 @@ export default function IngredientSuggestionScreen({
   };
 
   const mapNamesToIngredientIds = (names) => {
-    const MIN_FUZZY_TERM_LENGTH = 3;
-    const tokenize = (value) =>
-      String(value || '')
+    const tokenizeWords = (value) => {
+      const tokens = String(value || '')
         .split(' ')
         .map((token) => token.trim())
-        .filter((token) => token.length >= MIN_FUZZY_TERM_LENGTH);
+        .filter(Boolean);
+      // Keep 2-letter Vietnamese words ("mì", "bí", "bò", "gà", "cá", "bơ"...); only drop 1-char noise when other words exist.
+      const multiChar = tokens.filter((token) => token.length >= 2);
+      return multiChar.length > 0 ? multiChar : tokens;
+    };
 
-    const catalog = ingredientCatalog.map((item) => ({
-      ...item,
-      normalized: normalizeText(item.name),
-      simplified: stripClassifierPrefixes(item.name),
-      searchTerms: [
-        normalizeText(item.name),
-        stripClassifierPrefixes(item.name),
-        ...toKeywordTerms(item.keywords),
-        ...toKeywordTerms(item.keywords).map((term) => stripClassifierPrefixes(term)),
-      ].filter(Boolean),
-    }));
+    const hasWholePhrase = (haystack, needle) => {
+      if (!haystack || !needle || needle.length < 2) {
+        return false;
+      }
+      return ` ${haystack} `.includes(` ${needle} `);
+    };
+
+    const matchesWordSet = (inputTokens, termTokens) => {
+      if (inputTokens.length === 0 || termTokens.length === 0) {
+        return false;
+      }
+      return inputTokens.every((token) => termTokens.includes(token));
+    };
+
+    const catalog = ingredientCatalog.map((item) => {
+      const exactName = normalizeExactText(item.name);
+      const exactSimplifiedName = stripClassifierPrefixes(item.name, true);
+      const exactKeywords = [
+        ...toKeywordTerms(item.keywords, true),
+        ...toKeywordTerms(item.keywords, true).map((term) => stripClassifierPrefixes(term, true)),
+      ].filter(Boolean);
+
+      const normalizedName = normalizeText(item.name);
+      const simplifiedName = stripClassifierPrefixes(item.name, false);
+      const normalizedKeywords = [
+        ...toKeywordTerms(item.keywords, false),
+        ...toKeywordTerms(item.keywords, false).map((term) => stripClassifierPrefixes(term, false)),
+      ].filter(Boolean);
+
+      return {
+        ...item,
+        exactName,
+        exactSimplifiedName,
+        exactKeywords,
+        exactTerms: [exactName, exactSimplifiedName, ...exactKeywords].filter(Boolean),
+        normalizedName,
+        simplifiedName,
+        normalizedKeywords,
+        normalizedTerms: [normalizedName, simplifiedName, ...normalizedKeywords].filter(Boolean),
+      };
+    });
 
     const ids = new Set();
     names.forEach((name) => {
+      const exactInput = normalizeExactText(name);
+      const exactSimplifiedInput = stripClassifierPrefixes(name, true);
       const normalizedInput = normalizeText(name);
-      const simplifiedInput = stripClassifierPrefixes(name);
+      const simplifiedInput = stripClassifierPrefixes(name, false);
       if (!normalizedInput) {
         return;
       }
 
-      const inputTokens = tokenize(simplifiedInput || normalizedInput);
+      // 1. Exact accent-sensitive match on catalog name or simplified name
+      let matchedItems = catalog.filter(
+        (item) =>
+          item.exactName === exactInput ||
+          (exactSimplifiedInput && item.exactSimplifiedName === exactSimplifiedInput)
+      );
 
-      const matchedItems = catalog.filter((item) => {
-        const hasDirectMatch = item.searchTerms.some(
-          (term) =>
-            term === normalizedInput ||
-            term === simplifiedInput ||
-            (normalizedInput.length >= MIN_FUZZY_TERM_LENGTH && term.includes(normalizedInput)) ||
-            (simplifiedInput.length >= MIN_FUZZY_TERM_LENGTH && term.includes(simplifiedInput))
+      // 2. Exact accent-sensitive match on keywords
+      if (matchedItems.length === 0) {
+        matchedItems = catalog.filter(
+          (item) =>
+            item.exactKeywords.includes(exactInput) ||
+            (exactSimplifiedInput && item.exactKeywords.includes(exactSimplifiedInput))
         );
+      }
 
-        if (hasDirectMatch) {
-          return true;
-        }
+      // 3. Accent-insensitive exact match on catalog name / simplified name
+      if (matchedItems.length === 0) {
+        matchedItems = catalog.filter(
+          (item) =>
+            item.normalizedName === normalizedInput ||
+            (simplifiedInput && item.simplifiedName === simplifiedInput)
+        );
+      }
 
-        if (inputTokens.length === 0) {
-          return false;
-        }
+      // 4. Accent-insensitive exact match on keywords
+      if (matchedItems.length === 0) {
+        matchedItems = catalog.filter(
+          (item) =>
+            item.normalizedKeywords.includes(normalizedInput) ||
+            (simplifiedInput && item.normalizedKeywords.includes(simplifiedInput))
+        );
+      }
 
-        return item.searchTerms.some((term) => {
-          const termTokens = tokenize(term);
-          if (termTokens.length === 0) {
-            return false;
-          }
+      // 5. Strict whole-word fallback (accent-sensitive first, then unaccented) without dropping 2-letter words
+      const canReverseMatchTerm = (term) => term.includes(' ') || term.length >= 4;
 
-          return inputTokens.every((token) =>
-            termTokens.some((part) => part === token || part.startsWith(token) || token.startsWith(part))
-          );
-        });
-      });
+      if (matchedItems.length === 0) {
+        const exactInputTokens = tokenizeWords(exactSimplifiedInput || exactInput);
+        matchedItems = catalog.filter((item) =>
+          item.exactTerms.some((term) => {
+            if (
+              hasWholePhrase(term, exactInput) ||
+              hasWholePhrase(term, exactSimplifiedInput) ||
+              (canReverseMatchTerm(term) &&
+                (hasWholePhrase(exactInput, term) || hasWholePhrase(exactSimplifiedInput, term)))
+            ) {
+              return true;
+            }
+            return matchesWordSet(exactInputTokens, tokenizeWords(term));
+          })
+        );
+      }
+
+      if (matchedItems.length === 0) {
+        const inputTokens = tokenizeWords(simplifiedInput || normalizedInput);
+        matchedItems = catalog.filter((item) =>
+          item.normalizedTerms.some((term) => {
+            if (
+              hasWholePhrase(term, normalizedInput) ||
+              hasWholePhrase(term, simplifiedInput) ||
+              (canReverseMatchTerm(term) &&
+                (hasWholePhrase(normalizedInput, term) || hasWholePhrase(simplifiedInput, term)))
+            ) {
+              return true;
+            }
+            return matchesWordSet(inputTokens, tokenizeWords(term));
+          })
+        );
+      }
 
       matchedItems.forEach((item) => {
         ids.add(Number(item.ingredient_id));

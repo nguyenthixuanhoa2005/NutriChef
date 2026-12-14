@@ -14,6 +14,7 @@ jest.mock('../src/config/db', () => ({
             create: jest.fn(),
             findFirst: jest.fn(),
             findMany: jest.fn(),
+            update: jest.fn(),
             updateMany: jest.fn(),
         },
         login_history: {
@@ -35,6 +36,8 @@ jest.mock('../src/config/db', () => ({
             create: jest.fn(),
             findMany: jest.fn(),
         },
+        $queryRawUnsafe: jest.fn().mockResolvedValue([]),
+        $executeRawUnsafe: jest.fn().mockResolvedValue(0),
         $transaction: jest.fn(async (arg) => (Array.isArray(arg) ? Promise.all(arg) : arg({}))),
     },
 }));
@@ -89,7 +92,10 @@ describe('Auth security & password policy', () => {
         prisma.user_role.findMany.mockResolvedValue([{ role: { role_name: 'USER' } }]);
         prisma.refresh_token.create.mockResolvedValue({});
         prisma.refresh_token.findMany.mockResolvedValue([]);
+        prisma.refresh_token.update.mockResolvedValue({});
         prisma.refresh_token.updateMany.mockResolvedValue({ count: 0 });
+        prisma.$queryRawUnsafe.mockResolvedValue([]);
+        prisma.$executeRawUnsafe.mockResolvedValue(0);
         prisma.login_history.create.mockResolvedValue({});
         prisma.login_history.findMany.mockResolvedValue([]);
         prisma.security_ban.findMany.mockResolvedValue([]);
@@ -471,5 +477,163 @@ describe('Auth security & password policy', () => {
         expect(res.statusCode).toBe(401);
         expect(res.body.code).toBe('SESSION_REVOKED');
         expect(next).not.toHaveBeenCalled();
+    });
+
+    test('login uses x-private-ip instead of public network IP for session, history, and anomaly check', async () => {
+        prisma.app_user.findFirst.mockResolvedValue({
+            user_id: 16,
+            email: 'privateip@test.com',
+            password_hash: 'secret',
+            full_name: 'Private IP User',
+            status: 'ACTIVE',
+            failed_login_attempts: 0,
+            two_factor_enabled: false,
+            deleted_at: null,
+        });
+        prisma.login_history.findMany.mockResolvedValue([
+            { ip_address: '192.168.1.50', device_info: 'ANDROID (SM-A176B)' },
+        ]);
+        prisma.refresh_token.create.mockResolvedValue({ token_id: 501 });
+
+        const res = createRes();
+        await authController.login(
+            {
+                body: { email: 'privateip@test.com', password: 'secret' },
+                headers: {
+                    'x-device-name': 'ANDROID (SM-A176B)',
+                    'x-device-id': 'android-dev-1',
+                    'x-private-ip': '192.168.1.50',
+                    'x-forwarded-for': '118.68.142.145',
+                },
+                ip: '118.68.142.145',
+            },
+            res
+        );
+
+        expect(res.statusCode).toBe(200);
+        expect(res.body.securityAlert).toBeUndefined();
+        expect(prisma.login_history.create).toHaveBeenCalledWith(
+            expect.objectContaining({
+                data: expect.objectContaining({
+                    ip_address: '192.168.1.50',
+                    device_info: 'ANDROID (SM-A176B)',
+                }),
+            })
+        );
+        expect(prisma.refresh_token.create).toHaveBeenCalledWith(
+            expect.objectContaining({
+                data: expect.objectContaining({
+                    ip_address: '192.168.1.50',
+                    device_info: 'ANDROID (SM-A176B)',
+                }),
+            })
+        );
+    });
+
+    test('refresh preserves device metadata and avoids creating orphan okhttp session', async () => {
+        const { issueRefreshToken } = require('../src/middlewares/auth');
+        const oldRefreshToken = issueRefreshToken({ user_id: 17 });
+
+        prisma.refresh_token.findFirst.mockResolvedValue({
+            token_id: 77,
+            user_id: 17,
+            device_info: 'ANDROID (SM-A176B)',
+            ip_address: '192.168.1.50',
+            is_revoked: false,
+            expired_at: new Date('2030-01-01T00:00:00.000Z'),
+        });
+        prisma.$queryRawUnsafe.mockResolvedValue([{ device_id: 'android-dev-1' }]);
+        prisma.app_user.findUnique.mockResolvedValue({
+            user_id: 17,
+            email: 'refresh@test.com',
+            full_name: 'Refresh User',
+            status: 'ACTIVE',
+            two_factor_enabled: false,
+            deleted_at: null,
+        });
+        prisma.refresh_token.create.mockResolvedValue({ token_id: 78 });
+
+        const res = createRes();
+        await authController.refresh(
+            {
+                body: { refreshToken: oldRefreshToken },
+                headers: { 'user-agent': 'okhttp/4.12.0', 'x-private-ip': '192.168.1.50' },
+                ip: '118.68.142.145',
+            },
+            res
+        );
+
+        expect(res.statusCode).toBe(200);
+        expect(prisma.refresh_token.create).toHaveBeenCalledWith(
+            expect.objectContaining({
+                data: expect.objectContaining({
+                    device_info: 'ANDROID (SM-A176B)',
+                    ip_address: '192.168.1.50',
+                }),
+            })
+        );
+        expect(prisma.$executeRawUnsafe).toHaveBeenCalledWith(
+            expect.stringContaining('UPDATE refresh_token'),
+            17,
+            'android-dev-1',
+            78,
+            'ANDROID (SM-A176B)'
+        );
+    });
+
+    test('getActiveSessions deduplicates same device_id and hides orphan okhttp row', async () => {
+        prisma.refresh_token.findMany.mockResolvedValue([
+            {
+                token_id: 201,
+                token: 'tok-android-new',
+                device_info: 'ANDROID (SM-A176B)',
+                ip_address: '192.168.1.50',
+                create_at: new Date('2026-12-14T13:40:07.000Z'),
+                expired_at: new Date('2027-01-14T13:40:07.000Z'),
+            },
+            {
+                token_id: 200,
+                token: 'tok-okhttp-old',
+                device_info: 'okhttp/4.12.0',
+                ip_address: '192.168.1.50',
+                create_at: new Date('2026-12-14T13:38:51.000Z'),
+                expired_at: new Date('2027-01-14T13:38:51.000Z'),
+            },
+            {
+                token_id: 199,
+                token: 'tok-android-dup',
+                device_info: 'ANDROID (SM-A176B)',
+                ip_address: '192.168.1.50',
+                create_at: new Date('2026-12-14T13:35:00.000Z'),
+                expired_at: new Date('2027-01-14T13:35:00.000Z'),
+            },
+            {
+                token_id: 198,
+                token: 'tok-ios',
+                device_info: 'IOS (iPhone)',
+                ip_address: '172.20.10.2',
+                create_at: new Date('2026-12-14T13:31:35.000Z'),
+                expired_at: new Date('2027-01-14T13:31:35.000Z'),
+            },
+        ]);
+        prisma.$queryRawUnsafe.mockResolvedValue([
+            { token_id: 201, device_id: 'dev-android' },
+            { token_id: 199, device_id: 'dev-android' },
+            { token_id: 198, device_id: 'dev-ios' },
+        ]);
+
+        const res = createRes();
+        await authController.getActiveSessions(
+            { authUser: { user_id: 17 }, authSessionId: 198, headers: {}, query: {} },
+            res
+        );
+
+        expect(res.statusCode).toBe(200);
+        expect(res.body.sessions).toHaveLength(2);
+        expect(res.body.sessions.map((s) => s.deviceInfo)).toEqual([
+            'ANDROID (SM-A176B)',
+            'IOS (iPhone)',
+        ]);
+        expect(res.body.sessions[1].isCurrent).toBe(true);
     });
 });

@@ -1,11 +1,91 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Constants from 'expo-constants';
+import { requireOptionalNativeModule } from 'expo-modules-core';
 import { Platform } from 'react-native';
 import { getFriendlyErrorMessage } from '../utils/errorMessages';
 
 const CLIENT_DEVICE_NAME = `${Platform.OS.toUpperCase()} (${Constants.deviceName || 'Mobile App'})`.slice(0, 100);
 const DEVICE_ID_STORAGE_KEY = 'auth.deviceId';
+const PRIVATE_IP_CACHE_TTL_MS = 2000;
 let memoryDeviceId = null;
+let cachedPrivateIp = null;
+let cachedPrivateIpAt = 0;
+let privateIpInFlight = null;
+let cachedExpoNetworkModule;
+let networkListenerAttached = false;
+
+const getExpoNetworkModule = () => {
+	if (cachedExpoNetworkModule !== undefined) {
+		return cachedExpoNetworkModule;
+	}
+	try {
+		cachedExpoNetworkModule = requireOptionalNativeModule('ExpoNetwork') || null;
+	} catch (_) {
+		cachedExpoNetworkModule = null;
+	}
+	return cachedExpoNetworkModule;
+};
+
+const isPrivateDeviceIp = (ip) => {
+	const clean = String(ip || '').replace(/^::ffff:/i, '').trim();
+	if (!clean || clean === '0.0.0.0' || clean === '::') return false;
+	if (clean === '127.0.0.1' || clean === '::1' || clean === 'localhost') return true;
+	if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(clean)) return true;
+	if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(clean)) return true;
+	if (/^172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}$/.test(clean)) return true;
+	if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}$/.test(clean)) return true;
+	if (/^192\.0\.0\.\d{1,3}$/.test(clean)) return true;
+	if (/^(fc|fd)[0-9a-f]{2}:/i.test(clean) || /^fe80:/i.test(clean)) return true;
+	return false;
+};
+
+const getDevicePrivateIp = async () => {
+	if (Platform.OS === 'web') {
+		return null;
+	}
+
+	const expoNetwork = getExpoNetworkModule();
+	if (!expoNetwork?.getIpAddressAsync) {
+		return null;
+	}
+
+	if (!networkListenerAttached && typeof expoNetwork.addListener === 'function') {
+		networkListenerAttached = true;
+		try {
+			expoNetwork.addListener('onNetworkStateChanged', () => {
+				cachedPrivateIp = null;
+				cachedPrivateIpAt = 0;
+			});
+		} catch (_) {
+			// Ignore listener registration failures on unsupported platforms.
+		}
+	}
+
+	const now = Date.now();
+	if (cachedPrivateIp && now - cachedPrivateIpAt < PRIVATE_IP_CACHE_TTL_MS) {
+		return cachedPrivateIp;
+	}
+
+	if (!privateIpInFlight) {
+		privateIpInFlight = Promise.resolve()
+			.then(() => expoNetwork.getIpAddressAsync())
+			.then((ip) => {
+				const clean = String(ip || '').trim().slice(0, 50);
+				if (isPrivateDeviceIp(clean)) {
+					cachedPrivateIp = clean;
+					cachedPrivateIpAt = Date.now();
+					return clean;
+				}
+				return null;
+			})
+			.catch(() => null)
+			.finally(() => {
+				privateIpInFlight = null;
+			});
+	}
+
+	return privateIpInFlight;
+};
 
 const getOrCreateDeviceId = async () => {
 	if (memoryDeviceId) {
@@ -27,6 +107,18 @@ const getOrCreateDeviceId = async () => {
 		}
 		return memoryDeviceId;
 	}
+};
+
+const buildClientDeviceHeaders = async () => {
+	const [deviceId, privateIp] = await Promise.all([
+		getOrCreateDeviceId(),
+		getDevicePrivateIp(),
+	]);
+	return {
+		'x-device-name': CLIENT_DEVICE_NAME,
+		'x-device-id': deviceId,
+		...(privateIp ? { 'x-private-ip': privateIp } : {}),
+	};
 };
 
 const API_PORT = '3000';
@@ -254,6 +346,7 @@ const doRefreshToken = async () => {
 		throw new Error('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.');
 	}
 
+	const deviceHeaders = await buildClientDeviceHeaders();
 	let response;
 	try {
 		response = await fetch(`${API_BASE_URL}/api/auth/refresh`, {
@@ -262,6 +355,7 @@ const doRefreshToken = async () => {
 				Accept: 'application/json',
 				'Content-Type': 'application/json',
 				'ngrok-skip-browser-warning': 'true',
+				...deviceHeaders,
 			},
 			body: JSON.stringify({ refreshToken }),
 		});
@@ -331,8 +425,10 @@ const sendFormDataXhr = (url, method, formData, headers = {}) =>
 	});
 
 export const uploadFormData = async (path, formData, options = {}) => {
+	const deviceHeaders = await buildClientDeviceHeaders();
 	const headers = {
 		'ngrok-skip-browser-warning': 'true',
+		...deviceHeaders,
 		...(options.headers || {}),
 	};
 
@@ -369,14 +465,13 @@ export const uploadFormData = async (path, formData, options = {}) => {
 
 export const request = async (path, options = {}) => {
 	const isFormData = options.body instanceof FormData;
-	const deviceId = await getOrCreateDeviceId();
+	const deviceHeaders = await buildClientDeviceHeaders();
 	let response;
 	try {
 		if (isFormData) {
 			response = await sendFormDataXhr(`${API_BASE_URL}${path}`, options.method || 'POST', options.body, {
 				'ngrok-skip-browser-warning': 'true',
-				'x-device-name': CLIENT_DEVICE_NAME,
-				'x-device-id': deviceId,
+				...deviceHeaders,
 				...(options.headers || {}),
 			});
 		} else {
@@ -385,8 +480,7 @@ export const request = async (path, options = {}) => {
 				headers: {
 					Accept: 'application/json',
 					'ngrok-skip-browser-warning': 'true',
-					'x-device-name': CLIENT_DEVICE_NAME,
-					'x-device-id': deviceId,
+					...deviceHeaders,
 					...(options.headers || {}),
 				},
 			});
@@ -424,11 +518,10 @@ export const authRequest = async (path, options = {}) => {
 	const isFormData = options.body instanceof FormData;
 
 	const doCall = async (token) => {
-		const deviceId = await getOrCreateDeviceId();
+		const deviceHeaders = await buildClientDeviceHeaders();
 		const headers = { 
 			'ngrok-skip-browser-warning': 'true',
-			'x-device-name': CLIENT_DEVICE_NAME,
-			'x-device-id': deviceId,
+			...deviceHeaders,
 			...(options.headers || {}) 
 		};
 

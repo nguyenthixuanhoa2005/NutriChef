@@ -12,7 +12,8 @@ const { sanitizeUser, getUserRoles, ensureUserRoleAssigned } = require('../servi
 const { ensureAuthSecurityReady } = require('../services/dbSetupService');
 const { sendOtpEmail } = require('../services/emailService');
 const {
-    getClientIp,
+    isPrivateIp,
+    getPreferredIp,
     extractDeviceName,
     detectLoginAnomaly,
     getUserSecurityAlerts,
@@ -75,7 +76,7 @@ const maybeCreateDeviceApprovalRequest = async ({ user, req, loginMethod = 'PASS
     const requestToken = crypto.randomBytes(24).toString('hex');
     const expiresAt = new Date(Date.now() + DEVICE_APPROVAL_EXPIRES_MS);
     const deviceInfo = extractDeviceName(req).slice(0, 150);
-    const ipAddress = String(getClientIp(req) || '').slice(0, 50);
+    const ipAddress = String(getPreferredIp(req) || '').slice(0, 50);
 
     await prisma.$executeRawUnsafe(
         `INSERT INTO login_approval_request
@@ -110,7 +111,7 @@ const recordLoginHistory = async ({ userId = null, email = null, req, isSuccess 
             data: {
                 user_id: userId ? Number(userId) : null,
                 email: email ? String(email).slice(0, 100) : null,
-                ip_address: getClientIp(req),
+                ip_address: getPreferredIp(req),
                 device_info: extractDeviceName(req).slice(0, 150),
                 is_success: Boolean(isSuccess),
                 failure_reason: failureReason ? String(failureReason).slice(0, 255) : null,
@@ -525,7 +526,7 @@ const login = async (req, res) => {
 
         const anomaly = await detectLoginAnomaly({
             userId: user.user_id,
-            ipAddress: getClientIp(req),
+            ipAddress: getPreferredIp(req),
             deviceInfo: extractDeviceName(req),
         });
 
@@ -597,6 +598,8 @@ const refresh = async (req, res) => {
             select: {
                 token_id: true,
                 user_id: true,
+                device_info: true,
+                ip_address: true,
                 is_revoked: true,
                 expired_at: true,
             },
@@ -643,12 +646,31 @@ const refresh = async (req, res) => {
             });
         }
 
+        let fallbackDeviceId = null;
+        if (typeof prisma.$queryRawUnsafe === 'function') {
+            const extraRows = await prisma
+                .$queryRawUnsafe('SELECT device_id FROM refresh_token WHERE token_id = $1 LIMIT 1', Number(tokenRow.token_id))
+                .catch(() => []);
+            fallbackDeviceId = Array.isArray(extraRows) && extraRows[0]?.device_id ? String(extraRows[0].device_id) : null;
+        }
+
         await prisma.refresh_token.update({
             where: { token_id: tokenRow.token_id },
             data: { is_revoked: true },
         });
 
-        const tokens = await issueTokenPair(user, req);
+        const fallbackDeviceInfo =
+            tokenRow.device_info && !/^(okhttp|CFNetwork)\//i.test(tokenRow.device_info)
+                ? tokenRow.device_info
+                : null;
+        const fallbackPrivateIp =
+            tokenRow.ip_address && isPrivateIp(tokenRow.ip_address) ? tokenRow.ip_address : null;
+
+        const tokens = await issueTokenPair(user, req, {
+            fallbackDeviceId,
+            fallbackDeviceInfo,
+            fallbackPrivateIp,
+        });
         const roles = await getUserRoles(user.user_id);
         return res.json({
             status: 'success',
@@ -923,7 +945,7 @@ const verifyLoginOtp = async (req, res) => {
 
     const anomaly = await detectLoginAnomaly({
         userId: user.user_id,
-        ipAddress: getClientIp(req),
+        ipAddress: getPreferredIp(req),
         deviceInfo: extractDeviceName(req),
     });
     await recordLoginHistory({
@@ -1264,8 +1286,27 @@ const getActiveSessions = async (req, res) => {
         },
     });
 
-    const sessions = rows.map((row) => ({
+    const deviceIdByTokenId = new Map();
+    if (typeof prisma.$queryRawUnsafe === 'function') {
+        const metaRows = await prisma
+            .$queryRawUnsafe(
+                `SELECT token_id, device_id FROM refresh_token
+                 WHERE user_id = $1 AND is_revoked = FALSE AND expired_at > NOW()`,
+                Number(req.authUser.user_id)
+            )
+            .catch(() => []);
+        if (Array.isArray(metaRows)) {
+            metaRows.forEach((m) => {
+                if (m?.token_id && m?.device_id) {
+                    deviceIdByTokenId.set(Number(m.token_id), String(m.device_id));
+                }
+            });
+        }
+    }
+
+    const mapped = rows.map((row) => ({
         tokenId: row.token_id,
+        deviceId: deviceIdByTokenId.get(Number(row.token_id)) || null,
         deviceInfo: row.device_info || 'Thiết bị không xác định',
         ipAddress: row.ip_address || '--',
         createdAt: row.create_at,
@@ -1276,9 +1317,44 @@ const getActiveSessions = async (req, res) => {
         ),
     }));
 
+    const namedIps = new Set(
+        mapped
+            .filter((s) => !/^(okhttp|CFNetwork)\//i.test(s.deviceInfo) && s.ipAddress && s.ipAddress !== '--')
+            .map((s) => s.ipAddress)
+    );
+
+    // Deduplicate same deviceId (preferring isCurrent, otherwise newest) and drop orphaned HTTP-client rows.
+    const dedupedByDevice = new Map();
+    const sessions = [];
+    for (const session of mapped) {
+        const isOrphanHttpClient =
+            !session.deviceId &&
+            !session.isCurrent &&
+            /^(okhttp|CFNetwork)\//i.test(session.deviceInfo) &&
+            namedIps.has(session.ipAddress);
+        if (isOrphanHttpClient) {
+            continue;
+        }
+
+        if (!session.deviceId) {
+            sessions.push(session);
+            continue;
+        }
+
+        const existingIndex = dedupedByDevice.get(session.deviceId);
+        if (existingIndex === undefined) {
+            dedupedByDevice.set(session.deviceId, sessions.length);
+            sessions.push(session);
+        } else if (session.isCurrent && !sessions[existingIndex].isCurrent) {
+            sessions[existingIndex] = session;
+        }
+    }
+
+    const sanitizedSessions = sessions.map(({ deviceId, ...rest }) => rest);
+
     return res.json({
         status: 'success',
-        sessions,
+        sessions: sanitizedSessions,
     });
 };
 
@@ -1443,7 +1519,7 @@ const getLoginApprovalStatus = async (req, res) => {
 
         const anomaly = await detectLoginAnomaly({
             userId: user.user_id,
-            ipAddress: getClientIp(req),
+            ipAddress: getPreferredIp(req),
             deviceInfo: extractDeviceName(req),
         });
 
@@ -1474,14 +1550,14 @@ const getPendingLoginApprovals = async (req, res) => {
     const userId = Number(req.authUser.user_id);
     const currentDeviceId = String(req.headers?.['x-device-id'] || '').trim().slice(0, 120);
 
-    if (currentDeviceId && req.authUser?.sessionId) {
+    if (currentDeviceId && req.authSessionId) {
         await prisma.$executeRawUnsafe(
             `UPDATE refresh_token
              SET device_id = COALESCE(NULLIF(device_id, ''), $1),
                  last_seen_at = NOW()
              WHERE token_id = $2 AND user_id = $3`,
             currentDeviceId,
-            Number(req.authUser.sessionId),
+            Number(req.authSessionId),
             userId
         ).catch(() => {});
     }

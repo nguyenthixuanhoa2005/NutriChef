@@ -62,13 +62,16 @@ const issueRefreshToken = (user) => jwt.sign(
     }
 );
 
-const { getClientIp, extractDeviceName } = require('../services/securityService');
+const { getPrivateIp, getPreferredIp, extractDeviceName } = require('../services/securityService');
 
-const saveRefreshToken = async (userId, refreshToken, req) => {
+const saveRefreshToken = async (userId, refreshToken, req, options = {}) => {
     const expiredAt = new Date(Date.now() + refreshTokenExpiresMs);
-    const deviceInfo = extractDeviceName(req);
-    const ipAddress = getClientIp(req);
-    const deviceId = String(req.headers?.['x-device-id'] || '').trim().slice(0, 120) || null;
+    const rawDeviceName = String(req.headers?.['x-device-name'] || '').trim();
+    const deviceInfo = (rawDeviceName || options.fallbackDeviceInfo || extractDeviceName(req)).slice(0, 100);
+    const resolvedPrivateIp = getPrivateIp(req);
+    const ipAddress = String(resolvedPrivateIp || options.fallbackPrivateIp || getPreferredIp(req) || 'unknown').slice(0, 50);
+    const deviceId =
+        String(req.headers?.['x-device-id'] || options.fallbackDeviceId || '').trim().slice(0, 120) || null;
 
     const created = await prisma.refresh_token.create({
         data: {
@@ -86,10 +89,25 @@ const saveRefreshToken = async (userId, refreshToken, req) => {
         await prisma.$executeRawUnsafe(
             `UPDATE refresh_token
              SET is_revoked = TRUE
-             WHERE user_id = $1 AND device_id = $2 AND token_id <> $3 AND is_revoked = FALSE`,
+             WHERE user_id = $1
+               AND token_id <> $3
+               AND is_revoked = FALSE
+               AND (
+                   device_id = $2
+                   OR (
+                       device_id IS NULL
+                       AND (
+                           device_info = $4
+                           OR device_info LIKE 'okhttp/%'
+                           OR device_info LIKE 'CFNetwork/%'
+                           OR device_info = 'unknown'
+                       )
+                   )
+               )`,
             Number(userId),
             deviceId,
-            Number(created.token_id)
+            Number(created.token_id),
+            deviceInfo
         ).catch(() => {});
         await prisma.$executeRawUnsafe(
             `UPDATE refresh_token SET device_id = $1, last_seen_at = NOW() WHERE token_id = $2`,
@@ -101,9 +119,9 @@ const saveRefreshToken = async (userId, refreshToken, req) => {
     return created;
 };
 
-const issueTokenPair = async (user, req) => {
+const issueTokenPair = async (user, req, options = {}) => {
     const refreshToken = issueRefreshToken(user);
-    const session = await saveRefreshToken(user.user_id, refreshToken, req);
+    const session = await saveRefreshToken(user.user_id, refreshToken, req, options);
     const accessToken = issueAccessToken(user, session?.token_id || null);
 
     return {

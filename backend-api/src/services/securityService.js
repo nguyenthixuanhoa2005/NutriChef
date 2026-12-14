@@ -1,7 +1,7 @@
 'use strict';
 
 const { prisma } = require('../config/db');
-const { getClientIp } = require('../middlewares/rateLimiter');
+const { isPrivateIp, getClientIp, getPrivateIp, getPreferredIp } = require('../middlewares/rateLimiter');
 
 const PASSWORD_ROTATION_DAYS = 90;
 
@@ -178,7 +178,10 @@ const getUserSecurityAlerts = async (userId) => {
 };
 
 module.exports = {
+    isPrivateIp,
     getClientIp,
+    getPrivateIp,
+    getPreferredIp,
     extractDeviceName,
     detectLoginAnomaly,
     getUserSecurityAlerts,

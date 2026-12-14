@@ -12,12 +12,17 @@ const bannedClients = new Map();
 const systemSecurityEvents = [];
 
 const isPrivateIp = (ip) => {
-    const clean = String(ip || '').replace(/^::ffff:/i, '').trim();
+    const clean = String(ip || '')
+        .replace(/^::ffff:/i, '')
+        .split('%')[0]
+        .trim();
     if (!clean) return false;
     if (clean === '127.0.0.1' || clean === '::1' || clean === 'localhost') return true;
     if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(clean)) return true;
     if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(clean)) return true;
     if (/^172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}$/.test(clean)) return true;
+    if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}$/.test(clean)) return true;
+    if (/^192\.0\.0\.\d{1,3}$/.test(clean)) return true;
     if (/^(fc|fd)[0-9a-f]{2}:/i.test(clean) || /^fe80:/i.test(clean)) return true;
     return false;
 };
@@ -42,6 +47,8 @@ const getPrivateIp = (req) => {
     }
     return null;
 };
+
+const getPreferredIp = (req) => getPrivateIp(req) || getClientIp(req);
 
 const getDeviceId = (req) => {
     const explicitId = req.headers?.['x-device-id'];
@@ -336,6 +343,7 @@ module.exports = {
     isPrivateIp,
     getClientIp,
     getPrivateIp,
+    getPreferredIp,
     getDeviceIdentifier,
     ddosProtection,
     createRateLimiter,

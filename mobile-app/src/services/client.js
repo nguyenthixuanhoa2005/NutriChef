@@ -20,6 +20,13 @@ const getExpoNetworkModule = () => {
 	}
 	try {
 		cachedExpoNetworkModule = requireOptionalNativeModule('ExpoNetwork') || null;
+		if (!cachedExpoNetworkModule) {
+			// Fallback to package export if optional native lookup returned null.
+			const pkg = require('expo-network');
+			if (pkg?.getIpAddressAsync) {
+				cachedExpoNetworkModule = pkg;
+			}
+		}
 	} catch (_) {
 		cachedExpoNetworkModule = null;
 	}

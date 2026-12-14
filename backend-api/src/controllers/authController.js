@@ -13,6 +13,7 @@ const { ensureAuthSecurityReady } = require('../services/dbSetupService');
 const { sendOtpEmail } = require('../services/emailService');
 const {
     isPrivateIp,
+    getPrivateIp,
     getPreferredIp,
     extractDeviceName,
     detectLoginAnomaly,
@@ -660,7 +661,7 @@ const refresh = async (req, res) => {
         });
 
         const fallbackDeviceInfo =
-            tokenRow.device_info && !/^(okhttp|CFNetwork)\//i.test(tokenRow.device_info)
+            tokenRow.device_info && !/^(okhttp|CFNetwork|Expo)\//i.test(tokenRow.device_info)
                 ? tokenRow.device_info
                 : null;
         const fallbackPrivateIp =
@@ -1269,6 +1270,9 @@ const toggleTwoFactor = async (req, res) => {
 // GET /api/auth/sessions
 const getActiveSessions = async (req, res) => {
     const currentRefreshToken = String(req.headers['x-refresh-token'] || req.query?.currentRefreshToken || '').trim();
+    const currentDeviceId = String(req.headers['x-device-id'] || '').trim().slice(0, 120);
+    const currentDeviceName = String(req.headers['x-device-name'] || '').trim().slice(0, 100);
+    const currentPrivateIp = getPrivateIp(req);
     const rows = await prisma.refresh_token.findMany({
         where: {
             user_id: req.authUser.user_id,
@@ -1304,22 +1308,54 @@ const getActiveSessions = async (req, res) => {
         }
     }
 
-    const mapped = rows.map((row) => ({
-        tokenId: row.token_id,
-        deviceId: deviceIdByTokenId.get(Number(row.token_id)) || null,
-        deviceInfo: row.device_info || 'Thiết bị không xác định',
-        ipAddress: row.ip_address || '--',
-        createdAt: row.create_at,
-        expiresAt: row.expired_at,
-        isCurrent: Boolean(
+    const mapped = rows.map((row) => {
+        const rowDeviceId = deviceIdByTokenId.get(Number(row.token_id)) || null;
+        const isCurrent = Boolean(
             (req.authSessionId && row.token_id === req.authSessionId) ||
             (currentRefreshToken && row.token === currentRefreshToken)
-        ),
-    }));
+        );
+        return {
+            tokenId: row.token_id,
+            deviceId: rowDeviceId,
+            deviceInfo: row.device_info || 'Thiết bị không xác định',
+            ipAddress: row.ip_address || '--',
+            createdAt: row.create_at,
+            expiresAt: row.expired_at,
+            isCurrent,
+        };
+    });
+
+    if (currentPrivateIp || currentDeviceName) {
+        const currentSessions = mapped.filter(
+            (s) => s.isCurrent || (currentDeviceId && s.deviceId === currentDeviceId)
+        );
+        for (const s of currentSessions) {
+            const updateData = {};
+            if (currentPrivateIp && s.ipAddress !== currentPrivateIp) {
+                s.ipAddress = currentPrivateIp;
+                updateData.ip_address = currentPrivateIp;
+            }
+            if (currentDeviceName && /^(okhttp|CFNetwork|Expo)\//i.test(s.deviceInfo)) {
+                s.deviceInfo = currentDeviceName;
+                updateData.device_info = currentDeviceName;
+            }
+            if (Object.keys(updateData).length > 0) {
+                await prisma.refresh_token
+                    .updateMany({
+                        where: {
+                            token_id: Number(s.tokenId),
+                            user_id: Number(req.authUser.user_id),
+                        },
+                        data: updateData,
+                    })
+                    .catch(() => {});
+            }
+        }
+    }
 
     const namedIps = new Set(
         mapped
-            .filter((s) => !/^(okhttp|CFNetwork)\//i.test(s.deviceInfo) && s.ipAddress && s.ipAddress !== '--')
+            .filter((s) => !/^(okhttp|CFNetwork|Expo)\//i.test(s.deviceInfo) && s.ipAddress && s.ipAddress !== '--')
             .map((s) => s.ipAddress)
     );
 
@@ -1330,7 +1366,7 @@ const getActiveSessions = async (req, res) => {
         const isOrphanHttpClient =
             !session.deviceId &&
             !session.isCurrent &&
-            /^(okhttp|CFNetwork)\//i.test(session.deviceInfo) &&
+            /^(okhttp|CFNetwork|Expo)\//i.test(session.deviceInfo) &&
             namedIps.has(session.ipAddress);
         if (isOrphanHttpClient) {
             continue;
@@ -1549,16 +1585,19 @@ const getPendingLoginApprovals = async (req, res) => {
     await ensureAuthSecurityReady();
     const userId = Number(req.authUser.user_id);
     const currentDeviceId = String(req.headers?.['x-device-id'] || '').trim().slice(0, 120);
+    const currentPrivateIp = getPrivateIp(req);
 
-    if (currentDeviceId && req.authSessionId) {
+    if (req.authSessionId && (currentDeviceId || currentPrivateIp)) {
         await prisma.$executeRawUnsafe(
             `UPDATE refresh_token
-             SET device_id = COALESCE(NULLIF(device_id, ''), $1),
+             SET device_id = CASE WHEN $1 <> '' THEN COALESCE(NULLIF(device_id, ''), $1) ELSE device_id END,
+                 ip_address = COALESCE($4, ip_address),
                  last_seen_at = NOW()
              WHERE token_id = $2 AND user_id = $3`,
             currentDeviceId,
             Number(req.authSessionId),
-            userId
+            userId,
+            currentPrivateIp
         ).catch(() => {});
     }
 

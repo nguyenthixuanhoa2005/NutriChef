@@ -100,6 +100,7 @@ const saveRefreshToken = async (userId, refreshToken, req, options = {}) => {
                            device_info = $4
                            OR device_info LIKE 'okhttp/%'
                            OR device_info LIKE 'CFNetwork/%'
+                           OR device_info LIKE 'Expo/%'
                            OR device_info = 'unknown'
                        )
                    )

@@ -636,4 +636,45 @@ describe('Auth security & password policy', () => {
         ]);
         expect(res.body.sessions[1].isCurrent).toBe(true);
     });
+
+    test('getActiveSessions updates stale public IP of current session to incoming x-private-ip', async () => {
+        prisma.refresh_token.findMany.mockResolvedValue([
+            {
+                token_id: 301,
+                token: 'tok-ios',
+                device_info: 'IOS (iPhone)',
+                ip_address: '27.66.83.26',
+                create_at: new Date('2026-12-14T13:31:35.000Z'),
+                expired_at: new Date('2027-01-14T13:31:35.000Z'),
+            },
+        ]);
+        prisma.$queryRawUnsafe.mockResolvedValue([
+            { token_id: 301, device_id: 'dev-ios' },
+        ]);
+
+        const res = createRes();
+        await authController.getActiveSessions(
+            {
+                authUser: { user_id: 17 },
+                authSessionId: 301,
+                headers: { 'x-device-id': 'dev-ios', 'x-private-ip': '192.168.1.88' },
+                ip: '27.66.83.26',
+                query: {},
+            },
+            res
+        );
+
+        expect(res.statusCode).toBe(200);
+        expect(res.body.sessions).toHaveLength(1);
+        expect(res.body.sessions[0].ipAddress).toBe('192.168.1.88');
+        expect(prisma.refresh_token.updateMany).toHaveBeenCalledWith(
+            expect.objectContaining({
+                where: expect.objectContaining({
+                    token_id: 301,
+                    user_id: 17,
+                }),
+                data: { ip_address: '192.168.1.88' },
+            })
+        );
+    });
 });

@@ -38,6 +38,7 @@ router.use('/payments', require('./payment.routes'));
 router.use('/webhooks', require('./webhook.routes'));
 router.use('/meal-plans', require('./mealPlan.routes'));
 router.use('/user-preferences', require('./userPreference.routes'));
+router.use('/grocery', require('./grocery.routes'));
 
 // --- Admin routes ---
 router.use('/admin/recipes', require('./admin/adminRecipe.routes'));

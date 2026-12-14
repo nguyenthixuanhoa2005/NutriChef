@@ -2,6 +2,9 @@
 
 const fs = require('fs');
 const { prisma, normalizePrismaResult } = require('../config/db');
+const { ensureGroceryTablesReady } = require('../services/dbSetupService');
+const ghnService = require('../services/ghnService');
+const supermarketService = require('../services/supermarketService');
 
 // POST /api/webhooks/sepay
 const sepayWebhook = async (req, res) => {
@@ -142,4 +145,89 @@ Body: ${JSON.stringify(req.body, null, 2)}
     }
 };
 
-module.exports = { sepayWebhook };
+// POST /api/webhooks/ghn
+const ghnWebhook = async (req, res) => {
+    await ensureGroceryTablesReady();
+    const payload = req.body || {};
+    const ghnOrderCode = String(payload.OrderCode || payload.order_code || '').trim();
+    const clientOrderCode = String(payload.ClientOrderCode || payload.client_order_code || '').trim();
+    const ghnStatus = String(payload.Status || payload.status || '').trim();
+    const reason = String(payload.Reason || payload.Description || payload.description || '').trim();
+
+    if (!ghnOrderCode && !clientOrderCode) {
+        return res.json({ status: 'ignored', message: 'Missing OrderCode and ClientOrderCode' });
+    }
+
+    let shipment = null;
+    let order = null;
+
+    if (ghnOrderCode) {
+        shipment = await prisma.grocery_shipment.findFirst({
+            where: { ghn_order_code: ghnOrderCode },
+            include: { grocery_order: true },
+        });
+        order = shipment?.grocery_order || null;
+    }
+
+    if (!order && clientOrderCode) {
+        order = await prisma.grocery_order.findFirst({
+            where: { external_order_code: clientOrderCode },
+            include: { shipment: true },
+        });
+        shipment = order?.shipment || null;
+    }
+
+    if (!order) {
+        return res.json({ status: 'ignored', message: 'Order not found' });
+    }
+
+    // Idempotent duplicate check
+    if (shipment && ghnStatus && shipment.ghn_status === ghnStatus) {
+        return res.json({ status: 'ok', message: 'Duplicate webhook ignored' });
+    }
+
+    const mappedOrderStatus = ghnService.mapGhnStatusToOrderStatus(ghnStatus) || order.status;
+
+    if (shipment) {
+        await prisma.grocery_shipment.update({
+            where: { shipment_id: shipment.shipment_id },
+            data: {
+                ghn_status: ghnStatus || shipment.ghn_status,
+                raw_payload: payload,
+                updated_at: new Date(),
+            },
+        });
+    }
+
+    await prisma.grocery_order.update({
+        where: { grocery_order_id: order.grocery_order_id },
+        data: {
+            status: mappedOrderStatus,
+            updated_at: new Date(),
+        },
+    });
+
+    await prisma.grocery_order_event.create({
+        data: {
+            grocery_order_id: order.grocery_order_id,
+            source: 'GHN_WEBHOOK',
+            status: mappedOrderStatus,
+            note: reason || `GHN cập nhật trạng thái: ${ghnStatus}`,
+            raw_payload: payload,
+        },
+    });
+
+    if (order.supermarket_order_id) {
+        await supermarketService.updatePartnerShipping(order.supermarket_order_id, {
+            carrier_code: 'GHN',
+            carrier_name: 'Giao Hàng Nhanh (GHN)',
+            tracking_code: ghnOrderCode || shipment?.ghn_order_code || '',
+            status: mappedOrderStatus,
+            note: reason || `GHN cập nhật trạng thái: ${ghnStatus}`,
+        }).catch(() => {});
+    }
+
+    return res.json({ status: 'success', orderStatus: mappedOrderStatus });
+};
+
+module.exports = { sepayWebhook, ghnWebhook };

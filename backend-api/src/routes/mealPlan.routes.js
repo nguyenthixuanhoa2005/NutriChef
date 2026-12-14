@@ -12,12 +12,16 @@ const {
     setReminder,
     upsertReminderByDate,
     getSlotSuggestions,
+    getDayBalanceAdvice,
+    replacePlanItem,
 } = require('../controllers/mealPlanController');
 
 router.get('/week', authenticateAccessToken, getWeekPlans);
 router.get('/suggestions', authenticateAccessToken, getSlotSuggestions);
+router.get('/balance-advice', authenticateAccessToken, getDayBalanceAdvice);
 router.post('/items', authenticateAccessToken, addPlanItem);
 router.patch('/items/:itemId/cooked', authenticateAccessToken, togglePlanItemCooked);
+router.patch('/items/:itemId/replace', authenticateAccessToken, replacePlanItem);
 router.post('/recipes/:recipeId/cooked', authenticateAccessToken, markRecipeCookedInPlan);
 router.delete('/items/:itemId', authenticateAccessToken, removePlanItem);
 router.put('/reminder', authenticateAccessToken, upsertReminderByDate);

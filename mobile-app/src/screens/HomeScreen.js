@@ -25,6 +25,7 @@ import {
   SearchBar,
   StatusBadge,
   THEME,
+  useUnifiedChrome,
 } from '../root';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
@@ -377,6 +378,9 @@ export default function HomeScreen({
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [selectedDishFilter, setSelectedDishFilter] = useState('ALL');
   const [spotlightRecipes, setSpotlightRecipes] = useState([]);
+  const [spotlightIndex, setSpotlightIndex] = useState(0);
+  const spotlightListRef = useRef(null);
+  const { setPagerSwipeLocked } = useUnifiedChrome();
   const [gridRecipes, setGridRecipes] = useState([]);
   const [loadingInitial, setLoadingInitial] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -743,6 +747,23 @@ export default function HomeScreen({
     user?.full_name?.trim().split(' ').slice(-1)[0] ||
     'bạn';
 
+  useEffect(() => {
+    return () => {
+      setPagerSwipeLocked?.(false);
+    };
+  }, [setPagerSwipeLocked]);
+
+  const goToSpotlightIndex = useCallback(
+    (nextIdx) => {
+      if (!spotlightRecipes.length) return;
+      const clamped = Math.max(0, Math.min(nextIdx, spotlightRecipes.length - 1));
+      setSpotlightIndex(clamped);
+      const step = SPOTLIGHT_CARD_WIDTH + SPOTLIGHT_CARD_GAP;
+      spotlightListRef.current?.scrollToOffset({ offset: clamped * step, animated: true });
+    },
+    [spotlightRecipes.length]
+  );
+
   const loadedCount = spotlightRecipes.length + gridRecipes.length;
   const displayTotal = Math.max(totalRecipes, loadedCount);
 
@@ -816,14 +837,18 @@ export default function HomeScreen({
                 {!isGuest ? (
                   <Pressable
                     style={[styles.quotaPill, isPremiumUser && styles.quotaPillPremium]}
-                    onPress={isPremiumUser ? onNavigateSuggest : onNavigateUpgrade}
+                    onPress={isPremiumUser ? undefined : onNavigateUpgrade}
+                    disabled={isPremiumUser}
                   >
                     <MaterialCommunityIcons
                       name={isPremiumUser ? 'crown' : 'auto-fix'}
                       size={15}
                       color={isPremiumUser ? COLORS.warningDark : COLORS.primaryDark}
                     />
-                    <Text style={[styles.quotaPillText, isPremiumUser && styles.quotaPillPremiumText]}>
+                    <Text
+                      style={[styles.quotaPillText, isPremiumUser && styles.quotaPillPremiumText]}
+                      numberOfLines={1}
+                    >
                       {isPremiumUser ? 'Chef VIP' : `${remainingAiQuota}/3 lượt AI`}
                     </Text>
                   </Pressable>
@@ -933,17 +958,69 @@ export default function HomeScreen({
                       <MaterialCommunityIcons name="fire" size={18} color={COLORS.primary} />
                       <Text style={styles.spotlightHeaderTitle}>Nổi bật tuần này</Text>
                     </View>
-                    <Text style={styles.swipeHintLabel}>Vuốt ngang →</Text>
+                    <View style={styles.spotlightControls}>
+                      <Pressable
+                        onPress={() => goToSpotlightIndex(spotlightIndex - 1)}
+                        disabled={spotlightIndex <= 0}
+                        hitSlop={8}
+                        style={[
+                          styles.spotlightArrowBtn,
+                          spotlightIndex <= 0 && styles.spotlightArrowBtnDisabled,
+                        ]}
+                      >
+                        <Feather
+                          name="chevron-left"
+                          size={16}
+                          color={spotlightIndex <= 0 ? COLORS.textPlaceholder : COLORS.primaryDark}
+                        />
+                      </Pressable>
+                      <Text style={styles.spotlightCounter}>
+                        {Math.min(spotlightIndex + 1, spotlightRecipes.length)}/{spotlightRecipes.length}
+                      </Text>
+                      <Pressable
+                        onPress={() => goToSpotlightIndex(spotlightIndex + 1)}
+                        disabled={spotlightIndex >= spotlightRecipes.length - 1}
+                        hitSlop={8}
+                        style={[
+                          styles.spotlightArrowBtn,
+                          spotlightIndex >= spotlightRecipes.length - 1 && styles.spotlightArrowBtnDisabled,
+                        ]}
+                      >
+                        <Feather
+                          name="chevron-right"
+                          size={16}
+                          color={
+                            spotlightIndex >= spotlightRecipes.length - 1
+                              ? COLORS.textPlaceholder
+                              : COLORS.primaryDark
+                          }
+                        />
+                      </Pressable>
+                    </View>
                   </View>
 
                   <FlatList
+                    ref={spotlightListRef}
                     data={spotlightRecipes}
                     keyExtractor={(item) => `spotlight-${item.id}`}
                     horizontal
+                    nestedScrollEnabled
                     showsHorizontalScrollIndicator={false}
                     snapToInterval={SPOTLIGHT_CARD_WIDTH + SPOTLIGHT_CARD_GAP}
                     snapToAlignment="start"
                     decelerationRate="fast"
+                    onTouchStart={() => setPagerSwipeLocked?.(true)}
+                    onTouchEnd={() => setPagerSwipeLocked?.(false)}
+                    onTouchCancel={() => setPagerSwipeLocked?.(false)}
+                    onScrollBeginDrag={() => setPagerSwipeLocked?.(true)}
+                    onScrollEndDrag={() => setPagerSwipeLocked?.(false)}
+                    onMomentumScrollEnd={(e) => {
+                      setPagerSwipeLocked?.(false);
+                      const step = SPOTLIGHT_CARD_WIDTH + SPOTLIGHT_CARD_GAP;
+                      const x = e.nativeEvent?.contentOffset?.x || 0;
+                      const idx = Math.max(0, Math.min(Math.round(x / step), spotlightRecipes.length - 1));
+                      setSpotlightIndex(idx);
+                    }}
                     contentContainerStyle={styles.spotlightCarouselContent}
                     ItemSeparatorComponent={() => <View style={styles.spotlightGap} />}
                     renderItem={({ item }) => (
@@ -959,6 +1036,22 @@ export default function HomeScreen({
                       />
                     )}
                   />
+
+                  {spotlightRecipes.length > 1 ? (
+                    <View style={styles.spotlightDotsRow}>
+                      {spotlightRecipes.map((item, idx) => (
+                        <Pressable
+                          key={`dot-${item.id}`}
+                          onPress={() => goToSpotlightIndex(idx)}
+                          hitSlop={6}
+                          style={[
+                            styles.spotlightDot,
+                            idx === spotlightIndex && styles.spotlightDotActive,
+                          ]}
+                        />
+                      ))}
+                    </View>
+                  ) : null}
                 </View>
               ) : null}
 
@@ -1074,7 +1167,8 @@ const styles = StyleSheet.create({
   welcomeRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    alignItems: 'center',
+    alignItems: 'flex-start',
+    paddingVertical: 2,
     marginBottom: 14,
     gap: 10,
   },
@@ -1106,12 +1200,16 @@ const styles = StyleSheet.create({
   quotaPill: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
+    alignSelf: 'flex-start',
+    flexShrink: 0,
     gap: 5,
     backgroundColor: COLORS.primarySoft,
     borderWidth: 1,
     borderColor: COLORS.primaryBorder,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    minHeight: 30,
     borderRadius: THEME.radius.pill,
   },
   quotaPillPremium: {
@@ -1120,6 +1218,8 @@ const styles = StyleSheet.create({
   },
   quotaPillText: {
     fontSize: 12,
+    lineHeight: 16,
+    includeFontPadding: false,
     fontFamily: THEME.fonts.bold,
     fontWeight: '700',
     color: COLORS.primaryDark,
@@ -1289,10 +1389,49 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: COLORS.textHeading,
   },
-  swipeHintLabel: {
+  spotlightControls: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  spotlightArrowBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: COLORS.primarySoft,
+    borderWidth: 1,
+    borderColor: COLORS.primaryBorder,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  spotlightArrowBtnDisabled: {
+    backgroundColor: COLORS.surfaceMuted,
+    borderColor: COLORS.border,
+  },
+  spotlightCounter: {
     fontSize: 12,
+    fontFamily: THEME.fonts.bold,
     fontWeight: '700',
-    color: COLORS.primaryDark,
+    color: COLORS.textSecondary,
+    minWidth: 24,
+    textAlign: 'center',
+  },
+  spotlightDotsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    marginTop: 10,
+  },
+  spotlightDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: COLORS.borderStrong || COLORS.border,
+  },
+  spotlightDotActive: {
+    width: 18,
+    backgroundColor: COLORS.primary,
   },
   spotlightCarouselContent: {
     paddingRight: 8,

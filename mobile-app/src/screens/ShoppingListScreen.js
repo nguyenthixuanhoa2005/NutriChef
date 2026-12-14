@@ -26,16 +26,19 @@ import {
   THEME,
 } from '../root';
 import {
+  getPrepListKey,
   getTodayIso,
   loadShoppingItems,
+  notifyShoppingSync,
   saveShoppingItems,
+  subscribeShoppingSync,
 } from '../utils/shoppingListStorage';
+import GroceryOrderModal from '../components/GroceryOrderModal';
 
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
   UIManager.setLayoutAnimationEnabledExperimental(true);
 }
 
-const getPrepListKey = (userId) => `nutrichef_prep_status_${userId || 'guest'}`;
 const DAY_LABELS = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
 
 const toISODate = (d) => {
@@ -107,7 +110,7 @@ export default function ShoppingListScreen({
   const todayIso = getTodayIso();
   const [list, setList] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [selectedDateFilter, setSelectedDateFilter] = useState('ALL');
+  const [selectedDateFilter, setSelectedDateFilter] = useState(todayIso);
   const [weekStart, setWeekStart] = useState(() => getMondayOfWeek(new Date()));
   const [calendarExpanded, setCalendarExpanded] = useState(false);
   const [viewMonth, setViewMonth] = useState(() => {
@@ -121,6 +124,7 @@ export default function ShoppingListScreen({
   const [newItemDate, setNewItemDate] = useState(todayIso);
   const [collapsedGroups, setCollapsedGroups] = useState({});
   const [readyToCookNotice, setReadyToCookNotice] = useState(null);
+  const [groceryModalVisible, setGroceryModalVisible] = useState(false);
 
   const weekDates = useMemo(
     () => Array.from({ length: 7 }, (_, i) => addDaysDate(weekStart, i)),
@@ -256,16 +260,34 @@ export default function ShoppingListScreen({
   }, [loadShoppingList]);
 
   useEffect(() => {
+    return subscribeShoppingSync(() => {
+      loadShoppingList(true);
+    });
+  }, [loadShoppingList]);
+
+  useEffect(() => {
     const wasActive = wasActiveRef.current;
     wasActiveRef.current = isActive;
-    if (isActive && !wasActive && hasLoadedRef.current) {
-      loadShoppingList(true);
+    if (isActive && !wasActive) {
+      const now = new Date();
+      const currentToday = getTodayIso();
+      setSelectedDateFilter(currentToday);
+      setWeekStart(getMondayOfWeek(now));
+      setViewMonth(new Date(now.getFullYear(), now.getMonth(), 1));
+      setNewItemDate(currentToday);
+      setCalendarExpanded(false);
+      if (hasLoadedRef.current) {
+        loadShoppingList(true);
+      }
     }
   }, [isActive, loadShoppingList]);
 
-  const saveShoppingList = async (newList) => {
+  const saveShoppingList = async (newList, shouldNotify = true) => {
     try {
       await saveShoppingItems(user?.userId, newList);
+      if (shouldNotify) {
+        notifyShoppingSync();
+      }
     } catch (e) {
       console.error('Failed to save shopping list', e);
     }
@@ -284,6 +306,13 @@ export default function ShoppingListScreen({
         const key = String(recipeId);
         if (!fullStatus[key] || typeof fullStatus[key] !== 'object') {
           fullStatus[key] = {};
+        }
+        const lowerName = String(name).trim().toLowerCase();
+        const existingKey = Object.keys(fullStatus[key]).find(
+          (k) => String(k || '').trim().toLowerCase() === lowerName
+        );
+        if (existingKey && existingKey !== name) {
+          fullStatus[key][existingKey] = Boolean(checked);
         }
         fullStatus[key][name] = Boolean(checked);
       });
@@ -340,7 +369,7 @@ export default function ShoppingListScreen({
     }));
   }, []);
 
-  const toggleItem = (id) => {
+  const toggleItem = async (id) => {
     const targetItem = list.find((item) => item.id === id);
     if (!targetItem) return;
     const nextChecked = !targetItem.checked;
@@ -355,10 +384,9 @@ export default function ShoppingListScreen({
     });
 
     setList(sorted);
-    saveShoppingList(sorted);
 
     if (targetItem.recipeId) {
-      syncPrepStatusItems([
+      await syncPrepStatusItems([
         {
           recipeId: targetItem.recipeId,
           name: targetItem.name,
@@ -390,12 +418,58 @@ export default function ShoppingListScreen({
         setReadyToCookNotice(null);
       }
     }
+
+    await saveShoppingList(sorted, true);
   };
 
-  const removeItem = (id) => {
+  const toggleGroupAllItems = async (group) => {
+    if (!group?.items?.length) return;
+    const nextChecked = !group.allDone;
+    const groupItemIds = new Set(group.items.map((it) => it.id));
+
+    const newList = list.map((item) =>
+      groupItemIds.has(item.id) ? { ...item, checked: nextChecked } : item
+    );
+
+    const sorted = [...newList].sort((a, b) => {
+      if (a.checked === b.checked) return 0;
+      return a.checked ? 1 : -1;
+    });
+
+    setList(sorted);
+
+    if (group.recipeId) {
+      await syncPrepStatusItems(
+        group.items.map((item) => ({
+          recipeId: group.recipeId,
+          name: item.name,
+          checked: nextChecked,
+        }))
+      );
+
+      if (nextChecked) {
+        LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+        setReadyToCookNotice({
+          recipeId: group.recipeId,
+          recipeTitle: group.recipeTitle || 'món này',
+          targetDate: group.targetDate || todayIso,
+        });
+      } else if (
+        readyToCookNotice &&
+        Number(readyToCookNotice.recipeId) === Number(group.recipeId) &&
+        readyToCookNotice.targetDate === (group.targetDate || todayIso)
+      ) {
+        setReadyToCookNotice(null);
+      }
+    }
+
+    await saveShoppingList(sorted, true);
+  };
+
+  const removeItem = async (id) => {
     const newList = list.filter((item) => item.id !== id);
     setList(newList);
-    saveShoppingList(newList);
+    await saveShoppingList(newList, true);
   };
 
   const availableDates = useMemo(() => {
@@ -484,7 +558,7 @@ export default function ShoppingListScreen({
 
     const newList = list.filter((item) => !scopeSet.has(item.id));
     setList(newList);
-    saveShoppingList(newList);
+    await saveShoppingList(newList, true);
   };
 
   const checkedCount = useMemo(() => filteredList.filter((item) => item.checked).length, [filteredList]);
@@ -564,6 +638,27 @@ export default function ShoppingListScreen({
 
         {!isCollapsed ? (
           <View style={styles.dishItemsWrap}>
+            {group.items.length > 0 ? (
+              <Pressable
+                onPress={() => toggleGroupAllItems(group)}
+                style={[styles.groupCheckAllBtn, group.allDone && styles.groupCheckAllBtnDone]}
+              >
+                <MaterialCommunityIcons
+                  name={group.allDone ? 'check-all' : 'checkbox-multiple-marked-outline'}
+                  size={15}
+                  color={group.allDone ? COLORS.successDark : COLORS.primaryDark}
+                />
+                <Text
+                  style={[
+                    styles.groupCheckAllBtnText,
+                    group.allDone && styles.groupCheckAllBtnTextDone,
+                  ]}
+                >
+                  {group.allDone ? 'Đã có hết nguyên liệu (Bỏ tích)' : 'Tích đã có hết nguyên liệu'}
+                </Text>
+              </Pressable>
+            ) : null}
+
             {group.items.map((ing, idx) => (
               <View
                 key={ing.id}
@@ -655,6 +750,20 @@ export default function ShoppingListScreen({
           }
         />
 
+        <Pressable
+          style={styles.groceryEntryBar}
+          onPress={() => setGroceryModalVisible(true)}
+        >
+          <View style={styles.groceryEntryLeft}>
+            <MaterialCommunityIcons name="shopping-outline" size={18} color={COLORS.white} />
+            <View>
+              <Text style={styles.groceryEntryTitle}>Đi chợ hộ (Siêu Thị Việt + GHN)</Text>
+              <Text style={styles.groceryEntrySub}>Ghép món từ giỏ, xem báo giá & theo dõi giao hàng</Text>
+            </View>
+          </View>
+          <Feather name="chevron-right" size={18} color={COLORS.white} />
+        </Pressable>
+
         <View style={styles.calBar}>
           <Pressable onPress={handlePrevWeek} hitSlop={10} style={styles.calArrowBtn}>
             <Feather name="chevron-left" size={18} color={COLORS.text} />
@@ -733,13 +842,18 @@ export default function ShoppingListScreen({
                         >
                           {cellDate.getDate()}
                         </Text>
+                        {allDone ? (
+                          <View style={styles.dayDoneBadge}>
+                            <MaterialCommunityIcons name="check-circle" size={12} color={COLORS.success} />
+                          </View>
+                        ) : null}
                       </View>
                       {stat ? (
                         <Text
                           style={[styles.monthCountTxt, allDone ? styles.monthCountDone : styles.monthCountPending]}
                           numberOfLines={1}
                         >
-                          {stat.total} món
+                          {allDone ? '✓ ' : ''}{stat.total} món
                         </Text>
                       ) : null}
                     </Pressable>
@@ -781,13 +895,18 @@ export default function ShoppingListScreen({
                     >
                       {d.getDate()}
                     </Text>
+                    {allDone ? (
+                      <View style={styles.dayDoneBadge}>
+                        <MaterialCommunityIcons name="check-circle" size={12} color={COLORS.success} />
+                      </View>
+                    ) : null}
                   </View>
                   {stat ? (
                     <Text
                       style={[styles.weekCountTxt, allDone ? styles.monthCountDone : styles.monthCountPending]}
                       numberOfLines={1}
                     >
-                      {stat.total}
+                      {allDone ? '✓ ' : ''}{stat.total}
                     </Text>
                   ) : (
                     <Text style={styles.weekCountEmpty}> </Text>
@@ -944,6 +1063,15 @@ export default function ShoppingListScreen({
           ) : null}
         </View>
       ) : null}
+
+      <GroceryOrderModal
+        visible={groceryModalVisible}
+        onClose={() => setGroceryModalVisible(false)}
+        user={user}
+        isGuest={isGuest}
+        shoppingItems={list}
+        onRequireLogin={onLoginPress}
+      />
     </ScreenShell>
   );
 }
@@ -953,6 +1081,34 @@ const styles = StyleSheet.create({
     flex: 1,
     paddingHorizontal: 16,
     paddingTop: 12,
+  },
+  groceryEntryBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: COLORS.primary,
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    marginBottom: 10,
+    gap: 10,
+  },
+  groceryEntryLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    flex: 1,
+  },
+  groceryEntryTitle: {
+    fontSize: 13.5,
+    fontFamily: THEME.fonts.bold,
+    fontWeight: '700',
+    color: COLORS.white,
+  },
+  groceryEntrySub: {
+    fontSize: 11.5,
+    color: '#fff7ed',
+    marginTop: 1,
   },
   backBarRow: {
     flexDirection: 'row',
@@ -1087,6 +1243,32 @@ const styles = StyleSheet.create({
     borderTopColor: COLORS.divider || COLORS.borderSubtle,
     backgroundColor: COLORS.background,
     paddingHorizontal: 13,
+  },
+  groupCheckAllBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    marginTop: 10,
+    marginBottom: 4,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    backgroundColor: COLORS.primarySoft,
+    borderWidth: 1,
+    borderColor: COLORS.primaryBorder,
+  },
+  groupCheckAllBtnDone: {
+    backgroundColor: COLORS.successSoft,
+    borderColor: COLORS.successBorderLight,
+  },
+  groupCheckAllBtnText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: COLORS.primaryDark,
+  },
+  groupCheckAllBtnTextDone: {
+    color: COLORS.successDark,
   },
   dishItemRow: {
     flexDirection: 'row',
@@ -1370,7 +1552,14 @@ const styles = StyleSheet.create({
   weekCellSelected: { backgroundColor: COLORS.primarySoft },
   weekDayLbl: { fontSize: 10.5, fontWeight: '600', color: COLORS.textMuted, marginBottom: 3 },
   weekDayLblSelected: { color: COLORS.primaryDeep },
-  weekBubble: { width: 30, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center' },
+  weekBubble: { width: 30, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center', position: 'relative' },
+  dayDoneBadge: {
+    position: 'absolute',
+    top: -3,
+    right: -4,
+    backgroundColor: COLORS.surface,
+    borderRadius: 999,
+  },
   weekBubbleSelected: { backgroundColor: COLORS.primary },
   weekBubbleToday: { borderWidth: 1.5, borderColor: COLORS.primary },
   weekDayNum: { fontSize: 13, fontWeight: '700', color: COLORS.text },
@@ -1410,7 +1599,7 @@ const styles = StyleSheet.create({
     paddingTop: 4,
   },
   monthCell: { flex: 1, alignItems: 'center', minHeight: 48 },
-  monthBubble: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
+  monthBubble: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center', position: 'relative' },
   monthBubbleToday: { borderWidth: 1.5, borderColor: COLORS.primary },
   monthBubbleSelected: { backgroundColor: COLORS.primary },
   monthDayNum: { fontSize: 14, fontWeight: '700', color: COLORS.text },

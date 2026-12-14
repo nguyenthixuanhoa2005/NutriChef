@@ -5,6 +5,7 @@
 -- =======================================================
 BEGIN;
 TRUNCATE TABLE
+    grocery_order_event, grocery_shipment, grocery_order,
     system_security_log, security_ban,
     otp_verification, login_history,
     meal_plan_item, meal_plan, user_achievement, achievement,

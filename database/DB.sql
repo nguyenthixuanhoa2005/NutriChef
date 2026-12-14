@@ -4,6 +4,9 @@
 -- =======================================================
 DROP TABLE IF EXISTS
     message_queue_log,
+    grocery_order_event,
+    grocery_shipment,
+    grocery_order,
     system_security_log,
     security_ban,
     login_history,
@@ -439,5 +442,61 @@ CREATE TABLE IF NOT EXISTS system_security_log (
     device_info VARCHAR(150),
     path VARCHAR(255),
     detail TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Grocery delivery (SieuthiViet + GHN)
+CREATE TABLE IF NOT EXISTS grocery_order (
+    grocery_order_id SERIAL PRIMARY KEY,
+    user_id INT NOT NULL REFERENCES app_user(user_id) ON DELETE CASCADE,
+    external_order_code VARCHAR(60) UNIQUE NOT NULL,
+    supermarket_order_id INT,
+    invoice_id INT,
+    invoice_code VARCHAR(60),
+    recipient_name VARCHAR(120) NOT NULL,
+    phone VARCHAR(30) NOT NULL,
+    shipping_address TEXT NOT NULL,
+    to_district_id INT,
+    to_ward_code VARCHAR(30),
+    note TEXT,
+    promo_code VARCHAR(50),
+    distance_km NUMERIC(6,2) DEFAULT 3.5,
+    estimated_subtotal NUMERIC(12,2) DEFAULT 0,
+    confirmed_subtotal NUMERIC(12,2),
+    estimated_shipping_fee NUMERIC(12,2) DEFAULT 0,
+    actual_shipping_fee NUMERIC(12,2),
+    discount_amount NUMERIC(12,2) DEFAULT 0,
+    total_amount NUMERIC(12,2) DEFAULT 0,
+    status VARCHAR(40) NOT NULL DEFAULT 'PENDING_CHECK',
+    items_json JSONB NOT NULL,
+    timeline_json JSONB,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS grocery_shipment (
+    shipment_id SERIAL PRIMARY KEY,
+    grocery_order_id INT UNIQUE NOT NULL REFERENCES grocery_order(grocery_order_id) ON DELETE CASCADE,
+    carrier_code VARCHAR(30) DEFAULT 'GHN',
+    carrier_name VARCHAR(100) DEFAULT 'Giao Hàng Nhanh (GHN)',
+    ghn_order_code VARCHAR(80) UNIQUE,
+    shop_id INT,
+    cod_amount NUMERIC(12,2) DEFAULT 0,
+    shipping_fee NUMERIC(12,2) DEFAULT 0,
+    expected_delivery_time TIMESTAMP,
+    ghn_status VARCHAR(50),
+    shipper_info JSONB,
+    raw_payload JSONB,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS grocery_order_event (
+    event_id SERIAL PRIMARY KEY,
+    grocery_order_id INT NOT NULL REFERENCES grocery_order(grocery_order_id) ON DELETE CASCADE,
+    source VARCHAR(30) NOT NULL,
+    status VARCHAR(50) NOT NULL,
+    note TEXT,
+    raw_payload JSONB,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );

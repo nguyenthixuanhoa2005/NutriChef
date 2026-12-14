@@ -232,8 +232,14 @@ export function AppBottomNav({ activeKey = 'home', onTabPress, role = 'user', us
               onPress={() => onTabPress?.(item.key)}
               style={[styles.navItem, isUserRole && styles.navItemUser]}
             >
-              <View style={[styles.navIconBubble, active && styles.navIconBubbleActive]}>
-                <NavIcon {...item.icon} size={20} color={iconColor} />
+              <View style={styles.navIconSlot}>
+                <View
+                  key={active ? 'bubble-active' : 'bubble-idle'}
+                  collapsable={false}
+                  style={[styles.navIconBubble, active && styles.navIconBubbleActive]}
+                >
+                  <NavIcon {...item.icon} size={20} color={iconColor} />
+                </View>
                 {showLimitCrown ? (
                   <View style={styles.navLimitCrown}>
                     <MaterialCommunityIcons name="crown" size={10} color={COLORS.warning} />
@@ -406,16 +412,26 @@ const styles = StyleSheet.create({
   navItemUser: {
     paddingVertical: 2,
   },
+  navIconSlot: {
+    width: 44,
+    height: 34,
+    position: 'relative',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   navIconBubble: {
     width: 44,
     height: 34,
-    borderRadius: 12,
+    borderRadius: 14,
+    overflow: 'hidden',
     backgroundColor: 'transparent',
     alignItems: 'center',
     justifyContent: 'center',
   },
   navIconBubbleActive: {
     backgroundColor: COLORS.primary,
+    borderRadius: 14,
+    overflow: 'hidden',
   },
   navLimitCrown: {
     position: 'absolute',

@@ -5,6 +5,7 @@ const AppError = require('../errors/AppError');
 
 const PURPOSE_LABELS = {
     CHANGE_PASSWORD: 'Đổi mật khẩu tài khoản',
+    FORGOT_PASSWORD: 'Đặt lại mật khẩu (Quên mật khẩu)',
     LOGIN_2FA: 'Xác thực đăng nhập 2 bước',
     ENABLE_2FA: 'Bật xác thực 2 bước',
     DISABLE_2FA: 'Tắt xác thực 2 bước',

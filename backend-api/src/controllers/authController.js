@@ -930,6 +930,119 @@ const changePassword = async (req, res) => {
     });
 };
 
+// POST /api/auth/forgot-password/request-otp
+const forgotPasswordRequestOtp = async (req, res) => {
+    await ensureAuthSecurityReady();
+    const normalizedEmail = String(req.body?.email || '').trim().toLowerCase();
+    if (!LOGIN_EMAIL_REGEX.test(normalizedEmail)) {
+        throw new AppError('Vui lòng nhập email hợp lệ.', 400);
+    }
+
+    const user = await prisma.app_user.findFirst({
+        where: {
+            email: { equals: normalizedEmail, mode: 'insensitive' },
+            deleted_at: null,
+        },
+        select: {
+            user_id: true,
+            email: true,
+            full_name: true,
+            status: true,
+        },
+    });
+
+    if (!user) {
+        throw new AppError('Email này chưa được đăng ký tài khoản.', 404);
+    }
+    if (user.status === 'BLOCKED') {
+        throw new AppError('Tài khoản này đang bị khóa. Vui lòng liên hệ quản trị viên để mở khóa.', 423);
+    }
+    if (user.status !== 'ACTIVE') {
+        throw new AppError('Tài khoản hiện không hoạt động.', 400);
+    }
+
+    const { otpCode, expiresInSeconds } = await createOtpForUser(user.user_id, 'FORGOT_PASSWORD');
+    await sendOtpEmail({
+        to: user.email,
+        otpCode,
+        purpose: 'FORGOT_PASSWORD',
+        fullName: user.full_name,
+    });
+
+    return res.json({
+        status: 'success',
+        email: user.email,
+        expiresInSeconds,
+        message: `Đã gửi mã OTP xác thực tới email ${user.email} (hiệu lực 5 phút).`,
+    });
+};
+
+// POST /api/auth/forgot-password/reset
+const forgotPasswordReset = async (req, res) => {
+    await ensureAuthSecurityReady();
+    const { email, otp, newPassword } = req.body || {};
+    const normalizedEmail = String(email || '').trim().toLowerCase();
+
+    if (!LOGIN_EMAIL_REGEX.test(normalizedEmail)) {
+        throw new AppError('Vui lòng nhập email hợp lệ.', 400);
+    }
+
+    const user = await prisma.app_user.findFirst({
+        where: {
+            email: { equals: normalizedEmail, mode: 'insensitive' },
+            deleted_at: null,
+        },
+        select: {
+            user_id: true,
+            email: true,
+            status: true,
+        },
+    });
+
+    if (!user) {
+        throw new AppError('Email này chưa được đăng ký tài khoản.', 404);
+    }
+    if (user.status !== 'ACTIVE') {
+        throw new AppError('Tài khoản hiện không hoạt động hoặc đang bị khóa.', 403);
+    }
+
+    if (!newPassword) {
+        throw new AppError('Vui lòng nhập mật khẩu mới.', 400);
+    }
+    const pwCheck = validateStrongPassword(String(newPassword));
+    if (!pwCheck.valid) {
+        throw new AppError(pwCheck.message, 400);
+    }
+
+    if (!otp) {
+        throw new AppError('Vui lòng nhập mã OTP xác thực.', 400);
+    }
+    await verifyOtpForUser(user.user_id, 'FORGOT_PASSWORD', otp);
+
+    const hashedPassword = await bcrypt.hash(String(newPassword), 10);
+    const now = new Date();
+    await prisma.$transaction([
+        prisma.app_user.update({
+            where: { user_id: user.user_id },
+            data: {
+                password_hash: hashedPassword,
+                password_updated_at: now,
+                failed_login_attempts: 0,
+                last_failed_login_at: null,
+            },
+        }),
+        prisma.refresh_token.updateMany({
+            where: { user_id: user.user_id, is_revoked: false },
+            data: { is_revoked: true },
+        }),
+    ]);
+
+    return res.json({
+        status: 'success',
+        message: 'Đặt lại mật khẩu thành công! Vui lòng đăng nhập bằng mật khẩu mới.',
+    });
+};
+
 // POST /api/auth/security/2fa/setup
 const setupTwoFactor = async (req, res) => {
     await ensureAuthSecurityReady();
@@ -1112,6 +1225,8 @@ module.exports = {
     requestOtp,
     verifyCurrentPassword,
     changePassword,
+    forgotPasswordRequestOtp,
+    forgotPasswordReset,
     setupTwoFactor,
     toggleTwoFactor,
     getActiveSessions,

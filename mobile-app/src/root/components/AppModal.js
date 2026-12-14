@@ -14,6 +14,8 @@ export function AppModal({
   variant = 'center',
   animationType,
   scrollable = false,
+  onScroll = null,
+  scrollEventThrottle = 150,
   footer = null,
   contentStyle,
   children,
@@ -41,7 +43,12 @@ export function AppModal({
           ) : null}
 
           {scrollable ? (
-            <ScrollView style={styles.scrollBody} showsVerticalScrollIndicator={false}>
+            <ScrollView
+              style={styles.scrollBody}
+              showsVerticalScrollIndicator={false}
+              onScroll={onScroll}
+              scrollEventThrottle={scrollEventThrottle}
+            >
               {children}
             </ScrollView>
           ) : (
@@ -66,12 +73,30 @@ export function NoticeModal({
   tone = 'default',
   onClose,
 }) {
-  const titleColor =
+  const toneConfig =
     tone === 'success'
-      ? COLORS.success
+      ? {
+          icon: 'check-circle',
+          color: COLORS.success,
+          bg: COLORS.successSoft || '#dcfce7',
+          border: COLORS.successBorderLight || '#bbf7d0',
+          titleColor: COLORS.successDeep || COLORS.success,
+        }
       : tone === 'danger'
-        ? COLORS.danger
-        : COLORS.text;
+        ? {
+            icon: 'alert-circle',
+            color: COLORS.danger,
+            bg: '#fef2f2',
+            border: '#fecaca',
+            titleColor: COLORS.danger,
+          }
+        : {
+            icon: 'info',
+            color: COLORS.primary,
+            bg: COLORS.primarySoft,
+            border: COLORS.primaryBorder,
+            titleColor: COLORS.text,
+          };
 
   return (
     <Modal
@@ -82,9 +107,17 @@ export function NoticeModal({
     >
       <View style={styles.backdrop}>
         <View style={styles.noticeCard}>
-          <Text style={[styles.noticeTitle, { color: titleColor }]}>{title}</Text>
-          <Text style={styles.noticeMessage}>{message}</Text>
-          <AppButton title={buttonLabel} onPress={onClose} fullWidth />
+          <View
+            style={[
+              styles.noticeIconWrap,
+              { backgroundColor: toneConfig.bg, borderColor: toneConfig.border },
+            ]}
+          >
+            <Feather name={toneConfig.icon} size={28} color={toneConfig.color} />
+          </View>
+          <Text style={[styles.noticeTitle, { color: toneConfig.titleColor }]}>{title}</Text>
+          {message ? <Text style={styles.noticeMessage}>{message}</Text> : null}
+          <AppButton title={buttonLabel} onPress={onClose} fullWidth style={styles.noticeBtn} />
         </View>
       </View>
     </Modal>
@@ -151,26 +184,43 @@ const styles = StyleSheet.create({
   },
   noticeCard: {
     width: '100%',
-    maxWidth: 360,
-    borderRadius: THEME.radius.lg,
+    maxWidth: 340,
+    borderRadius: 24,
     backgroundColor: COLORS.surface,
     borderWidth: 1,
     borderColor: COLORS.border,
-    padding: 18,
+    paddingHorizontal: 22,
+    paddingTop: 24,
+    paddingBottom: 20,
+    alignItems: 'center',
     ...THEME.shadow.elevated,
   },
+  noticeIconWrap: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 14,
+  },
   noticeTitle: {
-    fontSize: 17,
+    fontSize: 18.5,
     fontFamily: THEME.fonts.bold,
     fontWeight: '800',
     color: COLORS.text,
+    textAlign: 'center',
   },
   noticeMessage: {
     marginTop: 8,
-    marginBottom: 16,
+    marginBottom: 20,
     fontSize: 14,
-    lineHeight: 20,
+    lineHeight: 21,
     fontFamily: THEME.fonts.regular,
     color: COLORS.textSecondary,
+    textAlign: 'center',
+  },
+  noticeBtn: {
+    borderRadius: 14,
   },
 });

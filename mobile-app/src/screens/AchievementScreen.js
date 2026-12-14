@@ -182,13 +182,13 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     paddingHorizontal: 16,
-    paddingTop: 16,
+    paddingTop: 0,
   },
   pageHeader: {
-    marginBottom: 12,
+    marginBottom: 10,
   },
   listContent: {
-    padding: 16,
+    paddingTop: 2,
     paddingBottom: 100,
     flexGrow: 1,
   },

@@ -188,6 +188,13 @@ export default function UserPreferenceModal({ visible, onClose, onSaved }) {
               keyboardType="numeric"
               maxLength={5}
             />
+            {targetCalories.trim() && Number(targetCalories.trim()) > 0 ? (
+              <Text style={{ fontSize: 12, color: Number(targetCalories.trim()) < 800 ? COLORS.danger : COLORS.textMuted, marginTop: 4 }}>
+                {Number(targetCalories.trim()) < 800
+                  ? `Lưu ý: ${Math.round(Number(targetCalories.trim()))} kcal/ngày khá thấp (thông thường 1.200–2.800 kcal/ngày).`
+                  : `Phân bổ gợi ý: Sáng ~${Math.round(Number(targetCalories.trim()) * 0.25)} · Trưa ~${Math.round(Number(targetCalories.trim()) * 0.4)} · Tối ~${Math.round(Number(targetCalories.trim()) * 0.35)} kcal`}
+              </Text>
+            ) : null}
 
             <Text style={ss.sectionTitle}>Dị ứng thực phẩm</Text>
             <View style={ss.chipRow}>

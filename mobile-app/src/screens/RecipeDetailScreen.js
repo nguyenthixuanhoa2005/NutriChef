@@ -489,45 +489,53 @@ export default function RecipeDetailScreen({
   const ingredients = useMemo(() => safeArray(recipe?.ingredients_json), [recipe]);
   const steps = useMemo(() => safeArray(recipe?.steps_json), [recipe]);
 
-  const matchesCurrentRecipeCartItem = useCallback(
-    (cartItem, lowerName) => {
-      if (String(cartItem?.name || '').trim().toLowerCase() !== lowerName) return false;
-      if (cartItem?.recipeId == null) return true;
-      return Number(cartItem.recipeId) === Number(recipe?.recipe_id || recipeId);
+  const getMatchingCartItems = useCallback(
+    (ingName) => {
+      const lowerName = String(ingName || '').trim().toLowerCase();
+      if (!lowerName) return [];
+      const currentRecipeId = Number(recipe?.recipe_id || recipeId);
+      const nameMatches = shoppingList.filter(
+        (cartItem) => String(cartItem?.name || '').trim().toLowerCase() === lowerName
+      );
+      const recipeMatches = nameMatches.filter(
+        (cartItem) => cartItem?.recipeId != null && Number(cartItem.recipeId) === currentRecipeId
+      );
+      if (recipeMatches.length > 0) return recipeMatches;
+      return nameMatches.filter((cartItem) => cartItem?.recipeId == null);
     },
-    [recipe?.recipe_id, recipeId]
+    [recipe?.recipe_id, recipeId, shoppingList]
   );
 
   const isIngredientBought = useCallback(
     (ingName) => {
-      const lower = String(ingName || '').trim().toLowerCase();
-      return shoppingList.some(
-        (cartItem) => matchesCurrentRecipeCartItem(cartItem, lower) && cartItem.checked
-      );
+      return getMatchingCartItems(ingName).some((cartItem) => Boolean(cartItem.checked));
     },
-    [matchesCurrentRecipeCartItem, shoppingList]
+    [getMatchingCartItems]
   );
 
   const isIngredientInCart = useCallback(
     (ingName) => {
-      const lower = String(ingName || '').trim().toLowerCase();
-      return shoppingList.some((cartItem) => matchesCurrentRecipeCartItem(cartItem, lower));
+      return getMatchingCartItems(ingName).length > 0;
     },
-    [matchesCurrentRecipeCartItem, shoppingList]
+    [getMatchingCartItems]
   );
 
   const isIngredientReady = useCallback(
     (ingName) => {
-      const lower = String(ingName || '').trim().toLowerCase();
-      const cartMatches = shoppingList.filter((cartItem) =>
-        matchesCurrentRecipeCartItem(cartItem, lower)
-      );
+      const cartMatches = getMatchingCartItems(ingName);
       if (cartMatches.length > 0) {
         return cartMatches.some((cartItem) => Boolean(cartItem.checked));
       }
-      return Boolean(localIngredientStatus[ingName]);
+      if (Object.prototype.hasOwnProperty.call(localIngredientStatus, ingName)) {
+        return Boolean(localIngredientStatus[ingName]);
+      }
+      const lower = String(ingName || '').trim().toLowerCase();
+      const matchedKey = Object.keys(localIngredientStatus).find(
+        (key) => String(key || '').trim().toLowerCase() === lower
+      );
+      return matchedKey ? Boolean(localIngredientStatus[matchedKey]) : false;
     },
-    [localIngredientStatus, matchesCurrentRecipeCartItem, shoppingList]
+    [getMatchingCartItems, localIngredientStatus]
   );
 
   const readyIngredientsCount = useMemo(
@@ -945,14 +953,11 @@ export default function RecipeDetailScreen({
     setLocalIngredientStatus(nextStatus);
     await savePrepStatus(nextStatus);
 
-    const lower = String(ingName || '').trim().toLowerCase();
-    const hasMatchInCart = shoppingList.some((cartItem) =>
-      matchesCurrentRecipeCartItem(cartItem, lower)
-    );
+    const matchedCartIds = new Set(getMatchingCartItems(ingName).map((item) => item.id));
 
-    if (hasMatchInCart) {
+    if (matchedCartIds.size > 0) {
       const updatedList = shoppingList.map((cartItem) =>
-        matchesCurrentRecipeCartItem(cartItem, lower)
+        matchedCartIds.has(cartItem.id)
           ? { ...cartItem, checked: nextReady }
           : cartItem
       );
@@ -971,28 +976,24 @@ export default function RecipeDetailScreen({
     const nextReady = !allIngredientsReady;
 
     const nextStatus = { ...localIngredientStatus };
-    const nameSet = new Set();
+    const matchedCartIds = new Set();
     ingredients.forEach((item, index) => {
       const name = item?.name || `Nguyên liệu ${index + 1}`;
       nextStatus[name] = nextReady;
-      nameSet.add(String(name).trim().toLowerCase());
+      getMatchingCartItems(name).forEach((cartItem) => {
+        matchedCartIds.add(cartItem.id);
+      });
     });
 
     setLocalIngredientStatus(nextStatus);
     await savePrepStatus(nextStatus);
 
-    const hasAnyMatch = shoppingList.some((cartItem) => {
-      const lower = String(cartItem?.name || '').trim().toLowerCase();
-      return nameSet.has(lower) && matchesCurrentRecipeCartItem(cartItem, lower);
-    });
-
-    if (hasAnyMatch) {
-      const updatedList = shoppingList.map((cartItem) => {
-        const lower = String(cartItem?.name || '').trim().toLowerCase();
-        return nameSet.has(lower) && matchesCurrentRecipeCartItem(cartItem, lower)
+    if (matchedCartIds.size > 0) {
+      const updatedList = shoppingList.map((cartItem) =>
+        matchedCartIds.has(cartItem.id)
           ? { ...cartItem, checked: nextReady }
-          : cartItem;
-      });
+          : cartItem
+      );
       setShoppingList(updatedList);
       try {
         await AsyncStorage.setItem(getShoppingListKey(user?.userId), JSON.stringify(updatedList));
@@ -2303,11 +2304,37 @@ const styles = StyleSheet.create({
   readinessBadgeTextDone: {
     color: COLORS.successDeep,
   },
+  ingredientActionsWrap: {
+    marginBottom: 12,
+    gap: 8,
+  },
+  checkAllIngredientsBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    backgroundColor: COLORS.primary,
+    borderRadius: 12,
+    paddingVertical: 11,
+    paddingHorizontal: 14,
+  },
+  checkAllIngredientsBtnDone: {
+    backgroundColor: COLORS.successSoft,
+    borderWidth: 1,
+    borderColor: COLORS.successBorderLight,
+  },
+  checkAllIngredientsBtnText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: COLORS.white,
+  },
+  checkAllIngredientsBtnTextDone: {
+    color: COLORS.successDeep,
+  },
   ingredientActionsRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 8,
-    marginBottom: 12,
   },
   batchShoppingBtn: {
     flexDirection: 'row',

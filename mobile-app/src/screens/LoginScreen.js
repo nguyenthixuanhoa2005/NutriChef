@@ -9,9 +9,12 @@ import {
   loginWithEmail,
   loginWithGoogle,
   fetchCurrentUser,
+  requestForgotPasswordOtp,
+  resetForgotPassword,
   verifyLoginOtp,
 } from '../services/authApi';
 import { AppButton, AppInput, AppModal, AuthLayout, COLORS, THEME } from '../root';
+import PasswordChecklist, { isStrongPassword } from '../components/PasswordChecklist';
 import { getFriendlyErrorMessage } from '../utils/errorMessages';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -29,6 +32,13 @@ export default function LoginScreen({ onClose, onLoginSuccess, onNavigateRegiste
   const [otpModalVisible, setOtpModalVisible] = useState(false);
   const [otpCode, setOtpCode] = useState('');
   const [twoFactorMethod, setTwoFactorMethod] = useState('totp');
+  const [forgotModalVisible, setForgotModalVisible] = useState(false);
+  const [forgotStep, setForgotStep] = useState(1);
+  const [forgotEmail, setForgotEmail] = useState('');
+  const [forgotOtp, setForgotOtp] = useState('');
+  const [forgotNewPassword, setForgotNewPassword] = useState('');
+  const [forgotConfirmPassword, setForgotConfirmPassword] = useState('');
+  const [showForgotPassword, setShowForgotPassword] = useState(false);
 
   const showNotice = (message) => {
     const content = String(message || '').trim();
@@ -168,6 +178,66 @@ export default function LoginScreen({ onClose, onLoginSuccess, onNavigateRegiste
     }
   };
 
+  const openForgotPasswordModal = () => {
+    setForgotEmail(email.trim().toLowerCase());
+    setForgotOtp('');
+    setForgotNewPassword('');
+    setForgotConfirmPassword('');
+    setShowForgotPassword(false);
+    setForgotStep(1);
+    setForgotModalVisible(true);
+  };
+
+  const handleForgotSendOtp = async () => {
+    const cleanEmail = forgotEmail.trim().toLowerCase();
+    if (!EMAIL_REGEX.test(cleanEmail)) {
+      Alert.alert('Email không hợp lệ', 'Vui lòng nhập đúng định dạng email đã đăng ký.');
+      return;
+    }
+    try {
+      setLoadingType('forgotOtp');
+      const res = await requestForgotPasswordOtp(cleanEmail);
+      setForgotStep(2);
+      Alert.alert('Đã gửi OTP', res?.message || `Mã OTP 6 số đã được gửi tới email ${cleanEmail}.`);
+    } catch (error) {
+      Alert.alert('Không thể gửi OTP', getFriendlyErrorMessage(error, 'Email chưa được đăng ký hoặc không thể gửi OTP.'));
+    } finally {
+      setLoadingType('');
+    }
+  };
+
+  const handleForgotResetPassword = async () => {
+    const cleanEmail = forgotEmail.trim().toLowerCase();
+    if (!/^\d{6}$/.test(forgotOtp.trim())) {
+      Alert.alert('Thiếu mã OTP', 'Vui lòng nhập đúng mã OTP 6 chữ số.');
+      return;
+    }
+    if (!isStrongPassword(forgotNewPassword)) {
+      Alert.alert('Mật khẩu chưa đạt chuẩn', 'Mật khẩu mới phải đáp ứng đủ 6 điều kiện bảo mật.');
+      return;
+    }
+    if (forgotNewPassword !== forgotConfirmPassword) {
+      Alert.alert('Không khớp', 'Xác nhận mật khẩu mới chưa khớp.');
+      return;
+    }
+    try {
+      setLoadingType('forgotReset');
+      const res = await resetForgotPassword({
+        email: cleanEmail,
+        otp: forgotOtp.trim(),
+        newPassword: forgotNewPassword,
+      });
+      setForgotModalVisible(false);
+      setEmail(cleanEmail);
+      setPassword('');
+      Alert.alert('Thành công', res?.message || 'Đặt lại mật khẩu thành công! Bạn có thể đăng nhập ngay.');
+    } catch (error) {
+      Alert.alert('Lỗi đặt lại mật khẩu', getFriendlyErrorMessage(error, 'Mã OTP không đúng hoặc đã hết hạn.'));
+    } finally {
+      setLoadingType('');
+    }
+  };
+
   const handleGoogleLogin = async () => {
     const hasPlatformClientId =
       Platform.OS === 'ios'
@@ -249,6 +319,109 @@ export default function LoginScreen({ onClose, onLoginSuccess, onNavigateRegiste
     }
   };
 
+  if (forgotModalVisible) {
+    return (
+      <AuthLayout
+        subtitle={forgotStep === 1 ? 'Khôi phục quyền truy cập tài khoản' : 'Xác thực OTP và đặt mật khẩu mới'}
+        onClose={() => {
+          if (forgotStep === 2) {
+            setForgotStep(1);
+          } else {
+            setForgotModalVisible(false);
+          }
+        }}
+        noticeVisible={noticeVisible}
+        noticeMessage={noticeMessage}
+        onCloseNotice={() => setNoticeVisible(false)}
+      >
+        <Text style={styles.title}>Quên mật khẩu</Text>
+        <Text style={styles.subtitle}>
+          {forgotStep === 1
+            ? 'Nhập email đã đăng ký tài khoản. Hệ thống sẽ kiểm tra tài khoản và gửi mã OTP 6 số về email của bạn.'
+            : `Mã OTP 6 số đã được gửi tới email ${forgotEmail.trim().toLowerCase()}.`}
+        </Text>
+
+        {forgotStep === 1 ? (
+          <View>
+            <AppInput
+              label="Email tài khoản"
+              icon="mail"
+              placeholder="name@gmail.com"
+              value={forgotEmail}
+              onChangeText={setForgotEmail}
+              keyboardType="email-address"
+              autoCapitalize="none"
+            />
+            <AppButton
+              title="Kiểm tra & Gửi mã OTP"
+              onPress={handleForgotSendOtp}
+              loading={loadingType === 'forgotOtp'}
+              fullWidth
+              style={styles.otpConfirmBtn}
+            />
+          </View>
+        ) : (
+          <View>
+            <AppInput
+              label="Mã OTP (6 chữ số)"
+              icon="shield"
+              placeholder="Nhập 6 số OTP từ email"
+              value={forgotOtp}
+              onChangeText={setForgotOtp}
+              keyboardType="number-pad"
+              maxLength={6}
+            />
+            <AppInput
+              label="Mật khẩu mới"
+              icon="lock"
+              placeholder="Tối thiểu 8 ký tự"
+              value={forgotNewPassword}
+              onChangeText={setForgotNewPassword}
+              secureTextEntry={!showForgotPassword}
+              isPassword
+              onToggleSecure={() => setShowForgotPassword(!showForgotPassword)}
+            />
+            <PasswordChecklist password={forgotNewPassword} />
+            <AppInput
+              label="Xác nhận mật khẩu mới"
+              icon="shield"
+              placeholder="Nhập lại mật khẩu mới"
+              value={forgotConfirmPassword}
+              onChangeText={setForgotConfirmPassword}
+              secureTextEntry={!showForgotPassword}
+            />
+            <AppButton
+              title="Đặt lại mật khẩu"
+              onPress={handleForgotResetPassword}
+              loading={loadingType === 'forgotReset'}
+              fullWidth
+              style={styles.otpConfirmBtn}
+            />
+            <Pressable
+              onPress={handleForgotSendOtp}
+              disabled={loadingType === 'forgotOtp'}
+              style={{ marginTop: 14, alignItems: 'center' }}
+            >
+              <Text style={styles.forgotText}>
+                {loadingType === 'forgotOtp' ? 'Đang gửi lại OTP...' : 'Gửi lại mã OTP'}
+              </Text>
+            </Pressable>
+          </View>
+        )}
+
+        <Pressable
+          onPress={() => {
+            setForgotModalVisible(false);
+            setForgotStep(1);
+          }}
+          style={{ marginTop: 20, alignItems: 'center' }}
+        >
+          <Text style={styles.rememberText}>Quay lại đăng nhập</Text>
+        </Pressable>
+      </AuthLayout>
+    );
+  }
+
   return (
     <AuthLayout
       subtitle="Chào mừng bạn trở lại gian bếp"
@@ -297,9 +470,7 @@ export default function LoginScreen({ onClose, onLoginSuccess, onNavigateRegiste
           <Text style={styles.rememberText}>Ghi nhớ</Text>
         </Pressable>
 
-        <Pressable
-          onPress={() => Alert.alert('Quên mật khẩu', 'Tính năng khôi phục mật khẩu sẽ sớm được cập nhật.')}
-        >
+        <Pressable onPress={openForgotPasswordModal}>
           <Text style={styles.forgotText}>Quên mật khẩu?</Text>
         </Pressable>
       </View>

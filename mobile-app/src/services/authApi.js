@@ -70,6 +70,22 @@ export const changePassword = async ({ currentPassword, newPassword, otp }) => {
 	});
 };
 
+export const requestForgotPasswordOtp = async (email) => {
+	return request('/api/auth/forgot-password/request-otp', {
+		method: 'POST',
+		headers: defaultHeaders,
+		body: JSON.stringify({ email }),
+	});
+};
+
+export const resetForgotPassword = async ({ email, otp, newPassword }) => {
+	return request('/api/auth/forgot-password/reset', {
+		method: 'POST',
+		headers: defaultHeaders,
+		body: JSON.stringify({ email, otp, newPassword }),
+	});
+};
+
 export const setupTwoFactor = async () => {
 	return authRequest('/api/auth/security/2fa/setup', {
 		method: 'POST',

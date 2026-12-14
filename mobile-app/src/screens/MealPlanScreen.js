@@ -235,6 +235,11 @@ function InlineMonthCalendar({
                     >
                       {cellDate.getDate()}
                     </Text>
+                    {allCooked ? (
+                      <View style={ss.dayDoneBadge}>
+                        <MaterialCommunityIcons name="check-circle" size={12} color={COLORS.success} />
+                      </View>
+                    ) : null}
                   </View>
                   {hasItems ? (
                     <View
@@ -306,6 +311,11 @@ function WeekStrip({ weekDates, selectedDate, plans, onSelectDate }) {
               <Text style={[ss.dayNum, isSelected && ss.dayNumSelected, isToday && !isSelected && ss.dayNumToday]}>
                 {d.getDate()}
               </Text>
+              {allCooked ? (
+                <View style={ss.dayDoneBadge}>
+                  <MaterialCommunityIcons name="check-circle" size={13} color={COLORS.success} />
+                </View>
+              ) : null}
             </View>
             {hasItems ? (
               <Text
@@ -315,6 +325,7 @@ function WeekStrip({ weekDates, selectedDate, plans, onSelectDate }) {
                 ]}
                 numberOfLines={1}
               >
+                {allCooked ? '✓ ' : ''}
                 {calStats.total > 0 ? `${calStats.total} kcal` : `${items.length} món`}
               </Text>
             ) : (
@@ -341,22 +352,85 @@ function SlotItem({
   const image = isSet ? item.meal_set?.image_url : item.recipe?.image_url;
   const cal = isSet ? item.meal_set?.total_calories : item.recipe?.total_calories;
   const cooked = Boolean(item.is_cooked);
-  const setRecipes = isSet && Array.isArray(item.meal_set?.recipes)
-    ? item.meal_set.recipes.map((sr) => sr.recipe).filter(Boolean)
-    : [];
+
+  const initialSetRecipes = useMemo(() => {
+    if (!isSet) return [];
+    const rawList = Array.isArray(item.meal_set?.meal_set_recipes)
+      ? item.meal_set.meal_set_recipes
+      : (Array.isArray(item.meal_set?.recipes) ? item.meal_set.recipes : []);
+    return rawList.map((sr) => sr?.recipe || sr).filter((r) => r && r.recipe_id);
+  }, [isSet, item.meal_set?.meal_set_recipes, item.meal_set?.recipes]);
+
+  const [setExpanded, setSetExpanded] = useState(false);
+  const [fetchedSetRecipes, setFetchedSetRecipes] = useState(null);
+  const [loadingSetRecipes, setLoadingSetRecipes] = useState(false);
+
+  const setRecipes = fetchedSetRecipes ?? initialSetRecipes;
+
+  const handleToggleSetExpand = async () => {
+    const next = !setExpanded;
+    setSetExpanded(next);
+    if (next && setRecipes.length === 0 && item.meal_set_id && !loadingSetRecipes) {
+      setLoadingSetRecipes(true);
+      try {
+        const res = await authRequest(`/api/meal-sets/${item.meal_set_id}/recipes`);
+        const list = Array.isArray(res?.recipes) ? res.recipes : [];
+        setFetchedSetRecipes(list);
+      } catch {
+        setFetchedSetRecipes([]);
+      } finally {
+        setLoadingSetRecipes(false);
+      }
+    }
+  };
+
   const recipeProgress = !isSet && item.recipe
     ? getRecipePrepProgress(item.recipe, planDate, shoppingList, prepStatus)
     : null;
+  const setAllReady = isSet && setRecipes.length > 0
+    ? setRecipes.every((sr) => {
+        const p = getRecipePrepProgress(sr, planDate, shoppingList, prepStatus);
+        return p.totalCount === 0 || p.allReady;
+      })
+    : true;
+  const ingredientsReadyForCook = isSet
+    ? setAllReady
+    : (!recipeProgress || recipeProgress.totalCount === 0 || recipeProgress.allReady);
+
+  const handleCookPress = () => {
+    if (cooked) return;
+    if (!ingredientsReadyForCook) {
+      Alert.alert(
+        'Chưa đủ nguyên liệu',
+        'Món này chưa đủ nguyên liệu. Hãy chuẩn bị đủ nguyên liệu và hoàn thành nấu món để tự động đánh dấu "Đã nấu" nhé!',
+        !isSet && item.recipe?.recipe_id
+          ? [
+              { text: 'Đóng', style: 'cancel' },
+              {
+                text: 'Xem nguyên liệu',
+                onPress: () => onOpenDetail?.(item.recipe.recipe_id, {
+                  mealPlanItemId: item.item_id,
+                  planDate,
+                }),
+              },
+            ]
+          : [{ text: 'Đã hiểu' }]
+      );
+      return;
+    }
+    onToggleCooked?.(item);
+  };
 
   return (
     <View style={ss.slotItemWrap}>
       <View style={[ss.slotItem, cooked && ss.slotItemCooked]}>
         <Pressable
-          onPress={() => onToggleCooked?.(item)}
+          onPress={handleCookPress}
+          disabled={cooked}
           hitSlop={8}
           style={[ss.checkBtn, cooked && ss.checkBtnActive]}
           accessibilityRole="checkbox"
-          accessibilityState={{ checked: cooked }}
+          accessibilityState={{ checked: cooked, disabled: cooked }}
         >
           {cooked ? <Feather name="check" size={14} color={COLORS.white} /> : null}
         </Pressable>
@@ -369,14 +443,23 @@ function SlotItem({
         )}
         <Pressable
           style={ss.slotItemBody}
-          onPress={() => !isSet && item.recipe?.recipe_id && onOpenDetail?.(item.recipe.recipe_id, {
-            mealPlanItemId: item.item_id,
-            planDate,
-          })}
+          onPress={() => {
+            if (isSet) {
+              handleToggleSetExpand();
+            } else if (item.recipe?.recipe_id) {
+              onOpenDetail?.(item.recipe.recipe_id, {
+                mealPlanItemId: item.item_id,
+                planDate,
+              });
+            }
+          }}
         >
           <Text style={[ss.slotItemTitle, cooked && ss.slotItemTitleCooked]} numberOfLines={2}>{title || '—'}</Text>
           <View style={ss.slotItemMetaRow}>
             {cal ? <Text style={ss.slotItemCal}>{Math.round(Number(cal))} kcal</Text> : null}
+            {isSet && setRecipes.length > 0 ? (
+              <Text style={ss.slotItemSetTag}>{setRecipes.length} món</Text>
+            ) : null}
             {!isSet && item.note ? (
               <Text style={ss.slotItemSetTag} numberOfLines={1}>Mâm: {item.note}</Text>
             ) : null}
@@ -416,7 +499,8 @@ function SlotItem({
           </Pressable>
         ) : null}
         <Pressable
-          onPress={() => onToggleCooked?.(item)}
+          onPress={handleCookPress}
+          disabled={cooked}
           hitSlop={6}
           style={[ss.cookPill, cooked && ss.cookPillActive]}
         >
@@ -428,41 +512,72 @@ function SlotItem({
           <Feather name="x" size={16} color={COLORS.textMuted} />
         </Pressable>
       </View>
-      {setRecipes.length > 0 ? (
+
+      {isSet ? (
+        <Pressable style={ss.setExpandBtn} onPress={handleToggleSetExpand}>
+          <Text style={ss.setExpandBtnText}>
+            {setExpanded
+              ? 'Ẩn món trong mâm'
+              : `Xem món trong mâm${setRecipes.length > 0 ? ` (${setRecipes.length})` : ''}`}
+          </Text>
+          <Feather
+            name={setExpanded ? 'chevron-up' : 'chevron-down'}
+            size={14}
+            color={COLORS.primary}
+          />
+        </Pressable>
+      ) : null}
+
+      {isSet && setExpanded ? (
         <View style={ss.setRecipesList}>
-          {setRecipes.map((sr) => {
-            const srProgress = getRecipePrepProgress(sr, planDate, shoppingList, prepStatus);
-            return (
-              <Pressable
-                key={`sr-${sr.recipe_id}`}
-                style={ss.setRecipeRow}
-                onPress={() => onOpenDetail?.(sr.recipe_id, { planDate })}
-              >
-                <Feather name="corner-down-right" size={12} color={COLORS.primary} />
-                <Text style={ss.setRecipeName} numberOfLines={1}>{sr.title}</Text>
-                {!cooked && srProgress && (srProgress.readyCount > 0 || srProgress.inCartCount > 0) ? (
-                  <View
-                    style={[
-                      ss.prepBadge,
-                      srProgress.allReady ? ss.prepBadgeReady : ss.prepBadgePartial,
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        ss.prepBadgeText,
-                        srProgress.allReady ? ss.prepBadgeTextReady : ss.prepBadgeTextPartial,
-                      ]}
-                    >
-                      {srProgress.allReady
-                        ? 'Đủ NL'
-                        : `${srProgress.readyCount}/${srProgress.totalCount}`}
+          {loadingSetRecipes ? (
+            <ActivityIndicator size="small" color={COLORS.primary} style={{ paddingVertical: 8 }} />
+          ) : setRecipes.length === 0 ? (
+            <Text style={ss.emptyText}>Mâm cơm chưa có danh sách món chi tiết.</Text>
+          ) : (
+            setRecipes.map((sr, srIdx) => {
+              const srProgress = getRecipePrepProgress(sr, planDate, shoppingList, prepStatus);
+              return (
+                <Pressable
+                  key={`sr-${sr.recipe_id}-${srIdx}`}
+                  style={ss.setRecipeRow}
+                  onPress={() => onOpenDetail?.(sr.recipe_id, { planDate })}
+                >
+                  {sr.image_url ? (
+                    <Image source={{ uri: sr.image_url }} style={ss.setRecipeThumb} />
+                  ) : (
+                    <Feather name="corner-down-right" size={12} color={COLORS.primary} />
+                  )}
+                  <View style={{ flex: 1 }}>
+                    <Text style={ss.setRecipeName} numberOfLines={1}>{sr.title}</Text>
+                    <Text style={ss.setRecipeMeta} numberOfLines={1}>
+                      {Number(sr.cooking_time) || 0} phút • {Math.round(Number(sr.total_calories) || 0)} kcal
                     </Text>
                   </View>
-                ) : null}
-                <Feather name="chevron-right" size={13} color={COLORS.textMuted} />
-              </Pressable>
-            );
-          })}
+                  {!cooked && srProgress && (srProgress.readyCount > 0 || srProgress.inCartCount > 0) ? (
+                    <View
+                      style={[
+                        ss.prepBadge,
+                        srProgress.allReady ? ss.prepBadgeReady : ss.prepBadgePartial,
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          ss.prepBadgeText,
+                          srProgress.allReady ? ss.prepBadgeTextReady : ss.prepBadgeTextPartial,
+                        ]}
+                      >
+                        {srProgress.allReady
+                          ? 'Đủ NL'
+                          : `${srProgress.readyCount}/${srProgress.totalCount}`}
+                      </Text>
+                    </View>
+                  ) : null}
+                  <Feather name="chevron-right" size={14} color={COLORS.textMuted} />
+                </Pressable>
+              );
+            })
+          )}
         </View>
       ) : null}
     </View>
@@ -479,18 +594,46 @@ function AddItemModal({
   onClose,
   onAddRecipe,
   onAddMealSet,
+  onOpenDetail,
   onLoadSuggestions,
   suggestions,
+  suggestionMeta,
   loadingSuggestions,
 }) {
   const [tab, setTab] = useState('suggest');
+  const [expandedMealSetId, setExpandedMealSetId] = useState(null);
+  const [mealSetRecipesMap, setMealSetRecipesMap] = useState({});
+  const [mealSetLoadingMap, setMealSetLoadingMap] = useState({});
 
   useEffect(() => {
     if (visible) {
       setTab('suggest');
+      setExpandedMealSetId(null);
       onLoadSuggestions?.();
     }
   }, [visible]);
+
+  const handleToggleMealSetExpand = async (mealSetId) => {
+    const id = Number(mealSetId);
+    if (!id) return;
+    if (expandedMealSetId === id) {
+      setExpandedMealSetId(null);
+      return;
+    }
+    setExpandedMealSetId(id);
+    if (Array.isArray(mealSetRecipesMap[id])) return;
+
+    setMealSetLoadingMap((prev) => ({ ...prev, [id]: true }));
+    try {
+      const data = await authRequest(`/api/meal-sets/${id}/recipes`);
+      const recipes = Array.isArray(data?.recipes) ? data.recipes : [];
+      setMealSetRecipesMap((prev) => ({ ...prev, [id]: recipes }));
+    } catch {
+      setMealSetRecipesMap((prev) => ({ ...prev, [id]: [] }));
+    } finally {
+      setMealSetLoadingMap((prev) => ({ ...prev, [id]: false }));
+    }
+  };
 
   return (
     <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
@@ -520,8 +663,18 @@ function AddItemModal({
           ) : (
             <FlatList
               data={suggestions}
-              keyExtractor={(item) => String(item.recipe_id)}
+              keyExtractor={(item, index) => `suggest-${item?.recipe_id ?? 'x'}-${index}`}
               contentContainerStyle={{ padding: 12, gap: 10 }}
+              ListHeaderComponent={suggestionMeta?.target_calories_meal ? (
+                <View style={ss.suggestMetaBar}>
+                  <MaterialCommunityIcons name="sparkles" size={15} color={COLORS.primaryDark} />
+                  <Text style={ss.suggestMetaText} numberOfLines={2}>
+                    Mục tiêu bữa: ~{suggestionMeta.target_calories_meal} kcal
+                    {suggestionMeta.goal === 'LOSE_WEIGHT' ? ' • Giảm cân' : suggestionMeta.goal === 'GAIN_WEIGHT' ? ' • Tăng cân' : suggestionMeta.goal === 'MAINTAIN' ? ' • Duy trì' : ''}
+                    {' • Theo xu hướng của bạn & cộng đồng'}
+                  </Text>
+                </View>
+              ) : null}
               ListEmptyComponent={<Text style={ss.emptyText}>Chưa có gợi ý. Hãy cài đặt sở thích để nhận gợi ý phù hợp.</Text>}
               renderItem={({ item }) => (
                 <Pressable style={ss.suggestCard} onPress={() => onAddRecipe(item)}>
@@ -545,7 +698,7 @@ function AddItemModal({
         {tab === 'favRecipe' && (
           <FlatList
             data={favRecipes}
-            keyExtractor={(item) => String(item.recipe_id)}
+            keyExtractor={(item, index) => `fav-recipe-${item?.recipe_id ?? 'x'}-${index}`}
             contentContainerStyle={{ padding: 12, gap: 10 }}
             ListEmptyComponent={<Text style={ss.emptyText}>Bạn chưa lưu công thức yêu thích nào.</Text>}
             renderItem={({ item }) => (
@@ -564,19 +717,95 @@ function AddItemModal({
         {tab === 'mealset' && (
           <FlatList
             data={favMealSets}
-            keyExtractor={(item) => String(item.meal_set_id)}
+            keyExtractor={(item, index) => `fav-mealset-${item?.meal_set_id ?? 'x'}-${index}`}
             contentContainerStyle={{ padding: 12, gap: 10 }}
             ListEmptyComponent={<Text style={ss.emptyText}>Bạn chưa có mâm cơm yêu thích.</Text>}
-            renderItem={({ item }) => (
-              <Pressable style={ss.suggestCard} onPress={() => onAddMealSet(item)}>
-                {item.image_url ? <Image source={{ uri: item.image_url }} style={ss.suggestImg} /> : <View style={[ss.suggestImg, ss.suggestImgPlaceholder]} />}
-                <View style={ss.suggestBody}>
-                  <Text style={ss.suggestTitle} numberOfLines={2}>{item.name}</Text>
-                  {item.total_calories ? <Text style={ss.suggestCal}>{Math.round(Number(item.total_calories))} kcal</Text> : null}
+            renderItem={({ item }) => {
+              const setId = Number(item.meal_set_id);
+              const isExpanded = expandedMealSetId === setId;
+              const innerRecipes = mealSetRecipesMap[setId] || [];
+              const isLoadingInner = Boolean(mealSetLoadingMap[setId]);
+              return (
+                <View style={ss.mealSetCard}>
+                  <View style={ss.mealSetTopRow}>
+                    <Pressable
+                      style={ss.mealSetHeaderTouch}
+                      onPress={() => handleToggleMealSetExpand(setId)}
+                    >
+                      {item.image_url ? (
+                        <Image source={{ uri: item.image_url }} style={ss.suggestImg} />
+                      ) : (
+                        <View style={[ss.suggestImg, ss.suggestImgPlaceholder]} />
+                      )}
+                      <View style={ss.suggestBody}>
+                        <Text style={ss.suggestTitle} numberOfLines={2}>{item.name}</Text>
+                        <Text style={ss.suggestCal}>
+                          {Math.round(Number(item.total_calories) || 0)} kcal
+                          {item.recipe_count ? ` • ${Number(item.recipe_count)} món` : ''}
+                        </Text>
+                      </View>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => onAddMealSet(item)}
+                      hitSlop={8}
+                      style={ss.mealSetAddBtn}
+                    >
+                      <Feather name="plus-circle" size={24} color={COLORS.primary} />
+                    </Pressable>
+                  </View>
+
+                  <Pressable
+                    style={ss.setExpandBtn}
+                    onPress={() => handleToggleMealSetExpand(setId)}
+                  >
+                    <Text style={ss.setExpandBtnText}>
+                      {isExpanded ? 'Ẩn món trong mâm' : 'Xem món trong mâm'}
+                    </Text>
+                    <Feather
+                      name={isExpanded ? 'chevron-up' : 'chevron-down'}
+                      size={15}
+                      color={COLORS.primary}
+                    />
+                  </Pressable>
+
+                  {isExpanded ? (
+                    <View style={ss.mealSetInnerList}>
+                      {isLoadingInner ? (
+                        <ActivityIndicator size="small" color={COLORS.primary} style={{ paddingVertical: 8 }} />
+                      ) : innerRecipes.length === 0 ? (
+                        <Text style={ss.emptyText}>Chưa có món trong mâm cơm này.</Text>
+                      ) : (
+                        innerRecipes.map((recipe, rIdx) => (
+                          <Pressable
+                            key={`modal-set-${setId}-recipe-${recipe.recipe_id}-${rIdx}`}
+                            style={ss.mealSetInnerRow}
+                            onPress={() => {
+                              if (typeof onOpenDetail === 'function') {
+                                onClose?.();
+                                onOpenDetail(recipe.recipe_id);
+                              }
+                            }}
+                          >
+                            {recipe.image_url ? (
+                              <Image source={{ uri: recipe.image_url }} style={ss.mealSetInnerImg} />
+                            ) : (
+                              <View style={[ss.mealSetInnerImg, ss.suggestImgPlaceholder]} />
+                            )}
+                            <View style={ss.mealSetInnerBody}>
+                              <Text style={ss.mealSetInnerTitle} numberOfLines={1}>{recipe.title}</Text>
+                              <Text style={ss.mealSetInnerMeta}>
+                                {Number(recipe.cooking_time) || 0} phút • {Math.round(Number(recipe.total_calories) || 0)} kcal
+                              </Text>
+                            </View>
+                            <Feather name="chevron-right" size={16} color={COLORS.textMuted} />
+                          </Pressable>
+                        ))
+                      )}
+                    </View>
+                  ) : null}
                 </View>
-                <Feather name="plus-circle" size={22} color={COLORS.primary} />
-              </Pressable>
-            )}
+              );
+            }}
           />
         )}
       </View>
@@ -698,9 +927,14 @@ export default function MealPlanScreen({
   const [favRecipes, setFavRecipes] = useState([]);
   const [favMealSets, setFavMealSets] = useState([]);
   const [suggestions, setSuggestions] = useState([]);
+  const [suggestionMeta, setSuggestionMeta] = useState(null);
   const [loadingSuggestions, setLoadingSuggestions] = useState(false);
+  const [userPreference, setUserPreference] = useState(null);
+  const [balanceAdvice, setBalanceAdvice] = useState(null);
+  const [applyingSwapId, setApplyingSwapId] = useState(null);
   const [shoppingList, setShoppingList] = useState([]);
   const [prepStatus, setPrepStatus] = useState({});
+  const wasActiveRef = useRef(isActive);
 
   const weekDates = Array.from({ length: 7 }, (_, i) => addDays(weekStart, i));
   const weekStartIso = toISODate(weekStart);
@@ -755,6 +989,16 @@ export default function MealPlanScreen({
   }, [user?.userId, user?.user_id]);
 
   useEffect(() => {
+    const wasActive = wasActiveRef.current;
+    wasActiveRef.current = isActive;
+    if (isActive && !wasActive) {
+      const now = new Date();
+      const currentToday = toISODate(now);
+      setSelectedDate(currentToday);
+      setWeekStart(getMondayOfWeek(now));
+      setViewMonth(new Date(now.getFullYear(), now.getMonth(), 1));
+      setCalendarExpanded(false);
+    }
     if (isActive) {
       loadSyncPrepAndShopping();
     }
@@ -856,12 +1100,91 @@ export default function MealPlanScreen({
     setAddModal({ visible: true, mealTime });
   };
 
+  const loadBalanceAdvice = useCallback(async () => {
+    if (!user || !selectedDate) return;
+    try {
+      const data = await authRequest(`/api/meal-plans/balance-advice?date=${selectedDate}`);
+      setBalanceAdvice(data?.advice || null);
+    } catch {
+      setBalanceAdvice(null);
+    }
+  }, [selectedDate, user]);
+
+  useEffect(() => {
+    if (!user) return;
+    authRequest('/api/user-preferences')
+      .then((data) => {
+        if (data?.preference) setUserPreference(data.preference);
+      })
+      .catch(() => {});
+  }, [user]);
+
+  useEffect(() => {
+    loadBalanceAdvice();
+  }, [loadBalanceAdvice, plans[selectedDate]?.items, userPreference]);
+
+  const handleReplacePlanItem = async (targetItemId, newRecipe) => {
+    if (!targetItemId || !newRecipe?.recipe_id) return;
+    setApplyingSwapId(newRecipe.recipe_id);
+    try {
+      const data = await authRequest(`/api/meal-plans/items/${targetItemId}/replace`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ recipe_id: newRecipe.recipe_id }),
+      });
+      const updatedItem = data?.item;
+      if (!updatedItem) return;
+      setPlans((prev) => {
+        const p = prev[selectedDate];
+        if (!p) return prev;
+        return {
+          ...prev,
+          [selectedDate]: {
+            ...p,
+            items: (p.items || []).map((it) => (it.item_id === targetItemId ? updatedItem : it)),
+          },
+        };
+      });
+    } catch (err) {
+      Alert.alert('Lỗi', getFriendlyErrorMessage(err, 'Không thể thay thế món.'));
+    } finally {
+      setApplyingSwapId(null);
+    }
+  };
+
+  const handleAddSuggestedToSlot = async (mealTime, recipe) => {
+    if (!mealTime || !recipe?.recipe_id) return;
+    setApplyingSwapId(recipe.recipe_id);
+    try {
+      const data = await authRequest('/api/meal-plans/items', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ plan_date: selectedDate, meal_time: mealTime, recipe_id: recipe.recipe_id }),
+      });
+      const newItem = data?.item;
+      if (!newItem) return;
+      setPlans((prev) => {
+        const existing = prev[selectedDate] || { plan_id: newItem.plan_id, reminder_time: null, items: [] };
+        const baseItems = (existing.items || []).filter((it) => it.item_id !== newItem.item_id);
+        return { ...prev, [selectedDate]: { ...existing, items: [...baseItems, newItem] } };
+      });
+    } catch (err) {
+      Alert.alert('Lỗi', getFriendlyErrorMessage(err, 'Không thể thêm món.'));
+    } finally {
+      setApplyingSwapId(null);
+    }
+  };
+
   const loadSuggestions = async () => {
     setLoadingSuggestions(true);
     try {
       const data = await authRequest(`/api/meal-plans/suggestions?date=${selectedDate}&meal_time=${addModal.mealTime}`);
       setSuggestions(data?.suggestions || []);
-    } catch { setSuggestions([]); }
+      setSuggestionMeta(data?.meta || null);
+    } catch {
+      setSuggestions([]);
+      setSuggestionMeta(null);
+    }
     finally { setLoadingSuggestions(false); }
   };
 
@@ -877,7 +1200,8 @@ export default function MealPlanScreen({
       if (!newItem) return;
       setPlans((prev) => {
         const existing = prev[selectedDate] || { plan_id: newItem.plan_id, reminder_time: null, items: [] };
-        const nextItems = [...(existing.items || []), newItem];
+        const baseItems = (existing.items || []).filter((it) => it.item_id !== newItem.item_id);
+        const nextItems = [...baseItems, newItem];
         if (existing.reminder_time) {
           const uncooked = nextItems.filter((it) => !it.is_cooked).length;
           scheduleMealPlanReminder(selectedDate, existing.reminder_time, uncooked).catch(() => {});
@@ -903,7 +1227,9 @@ export default function MealPlanScreen({
       if (addedItems.length === 0) return;
       setPlans((prev) => {
         const existing = prev[selectedDate] || { plan_id: addedItems[0].plan_id, reminder_time: null, items: [] };
-        const nextItems = [...(existing.items || []), ...addedItems];
+        const addedIdSet = new Set(addedItems.map((it) => it.item_id));
+        const baseItems = (existing.items || []).filter((it) => !addedIdSet.has(it.item_id));
+        const nextItems = [...baseItems, ...addedItems];
         if (existing.reminder_time) {
           const uncooked = nextItems.filter((it) => !it.is_cooked).length;
           scheduleMealPlanReminder(selectedDate, existing.reminder_time, uncooked).catch(() => {});
@@ -965,14 +1291,37 @@ export default function MealPlanScreen({
       }
     };
 
+    const mealSetsNeedingFetch = [];
     itemsToUse.forEach((it) => {
       if (it.recipe) {
         collectRecipe(it.recipe);
       }
-      if (it.meal_set && Array.isArray(it.meal_set.recipes)) {
-        it.meal_set.recipes.forEach((sr) => collectRecipe(sr?.recipe));
+      const setRecipesList = Array.isArray(it.meal_set?.meal_set_recipes)
+        ? it.meal_set.meal_set_recipes
+        : (Array.isArray(it.meal_set?.recipes) ? it.meal_set.recipes : null);
+      if (setRecipesList && setRecipesList.length > 0) {
+        setRecipesList.forEach((sr) => collectRecipe(sr?.recipe || sr));
+      } else if (it.meal_set_id) {
+        mealSetsNeedingFetch.push(it.meal_set_id);
       }
     });
+
+    if (mealSetsNeedingFetch.length > 0) {
+      const uniqueSetIds = [...new Set(mealSetsNeedingFetch.map(Number).filter(Boolean))];
+      const setResponses = await Promise.all(
+        uniqueSetIds.map(async (msId) => {
+          try {
+            const res = await authRequest(`/api/meal-sets/${msId}/recipes`);
+            return Array.isArray(res?.recipes) ? res.recipes : [];
+          } catch {
+            return [];
+          }
+        })
+      );
+      setResponses.forEach((list) => {
+        list.forEach((r) => collectRecipe(r));
+      });
+    }
 
     if (recipesNeedingFetch.length > 0) {
       const uniqueIds = [...new Set(recipesNeedingFetch.map((r) => r.recipe_id))];
@@ -1047,7 +1396,8 @@ export default function MealPlanScreen({
   };
 
   const handleToggleCooked = async (item) => {
-    const nextCooked = !Boolean(item.is_cooked);
+    if (Boolean(item?.is_cooked)) return;
+    const nextCooked = true;
     try {
       const data = await authRequest(`/api/meal-plans/items/${item.item_id}/cooked`, {
         method: 'PATCH',
@@ -1270,6 +1620,105 @@ export default function MealPlanScreen({
                 </View>
               </View>
 
+              {/* Daily calorie balance & replacement advice */}
+              {dayItems.length > 0 && balanceAdvice ? (
+                <View
+                  style={[
+                    ss.balanceCard,
+                    balanceAdvice.balance_status === 'OVER' && ss.balanceCardOver,
+                    balanceAdvice.balance_status === 'UNDER' && ss.balanceCardUnder,
+                    balanceAdvice.balance_status === 'BALANCED' && ss.balanceCardBalanced,
+                  ]}
+                >
+                  <View style={ss.balanceHeaderRow}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={ss.balanceTitle}>
+                        Calo hôm nay: {balanceAdvice.planned_calories} / {balanceAdvice.daily_target_calories} kcal
+                      </Text>
+                      <Text style={ss.balanceSub}>
+                        {balanceAdvice.balance_status === 'OVER'
+                          ? `Vượt +${Math.abs(balanceAdvice.diff_calories)} kcal so với mục tiêu ngày`
+                          : balanceAdvice.balance_status === 'UNDER'
+                            ? `Còn thiếu ${Math.abs(balanceAdvice.diff_calories)} kcal so với mục tiêu ngày`
+                            : 'Khẩu phần ngày đang cân bằng với mục tiêu của bạn'}
+                      </Text>
+                    </View>
+                    <View
+                      style={[
+                        ss.balancePill,
+                        balanceAdvice.balance_status === 'OVER' && ss.balancePillOver,
+                        balanceAdvice.balance_status === 'UNDER' && ss.balancePillUnder,
+                        balanceAdvice.balance_status === 'BALANCED' && ss.balancePillBalanced,
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          ss.balancePillText,
+                          balanceAdvice.balance_status === 'OVER' && ss.balancePillTextOver,
+                          balanceAdvice.balance_status === 'UNDER' && ss.balancePillTextUnder,
+                          balanceAdvice.balance_status === 'BALANCED' && ss.balancePillTextBalanced,
+                        ]}
+                      >
+                        {balanceAdvice.balance_status === 'OVER'
+                          ? 'Vượt calo'
+                          : balanceAdvice.balance_status === 'UNDER'
+                            ? 'Thiếu calo'
+                            : 'Đạt chuẩn'}
+                      </Text>
+                    </View>
+                  </View>
+
+                  {balanceAdvice.balance_status !== 'BALANCED' &&
+                  Array.isArray(balanceAdvice.replacements) &&
+                  balanceAdvice.replacements.length > 0 ? (
+                    <View style={ss.balanceSuggestWrap}>
+                      <Text style={ss.balanceSuggestLabel}>
+                        {balanceAdvice.action_type === 'ADD'
+                          ? `Gợi ý thêm vào ${MEAL_SLOTS.find((s) => s.key === balanceAdvice.target_meal_time)?.label || 'bữa ăn'}:`
+                          : `Gợi ý thay "${balanceAdvice.target_item?.title}" (${Math.round(Number(balanceAdvice.target_item?.total_calories) || 0)} kcal):`}
+                      </Text>
+                      {balanceAdvice.replacements.map((rep, rIdx) => (
+                        <View key={`rep-${rep.recipe_id}-${rIdx}`} style={ss.balanceRepRow}>
+                          {rep.image_url ? (
+                            <Image source={{ uri: rep.image_url }} style={ss.balanceRepImg} />
+                          ) : (
+                            <View style={[ss.balanceRepImg, ss.slotItemImgPlaceholder]} />
+                          )}
+                          <Pressable
+                            style={{ flex: 1 }}
+                            onPress={() => onOpenRecipeDetail?.(rep.recipe_id, { planDate: selectedDate })}
+                          >
+                            <Text style={ss.balanceRepTitle} numberOfLines={1}>{rep.title}</Text>
+                            <Text style={ss.balanceRepMeta}>
+                              {Math.round(Number(rep.total_calories) || 0)} kcal • {Number(rep.cooking_time) || 0} phút
+                            </Text>
+                          </Pressable>
+                          <Pressable
+                            style={ss.balanceRepBtn}
+                            disabled={applyingSwapId === rep.recipe_id}
+                            onPress={() => {
+                              if (balanceAdvice.action_type === 'ADD') {
+                                handleAddSuggestedToSlot(balanceAdvice.target_meal_time, rep);
+                              } else if (balanceAdvice.target_item?.item_id) {
+                                handleReplacePlanItem(balanceAdvice.target_item.item_id, rep);
+                              }
+                            }}
+                          >
+                            <Text style={ss.balanceRepBtnText}>
+                              {applyingSwapId === rep.recipe_id
+                                ? '...'
+                                : balanceAdvice.action_type === 'ADD'
+                                  ? 'Thêm'
+                                  : 'Đổi món'}
+                            </Text>
+                          </Pressable>
+                        </View>
+                      ))}
+                    </View>
+                  ) : null}
+                </View>
+              ) : null}
+
               {/* Meal slots */}
               {MEAL_SLOTS.map((slot) => {
                 const items = (selectedPlan?.items || []).filter((it) => it.meal_time === slot.key);
@@ -1304,9 +1753,9 @@ export default function MealPlanScreen({
                     {items.length === 0 ? (
                       <Text style={ss.slotEmpty}>Chưa có món. Nhấn + để thêm.</Text>
                     ) : (
-                      items.map((item) => (
+                      items.map((item, itemIdx) => (
                         <SlotItem
-                          key={item.item_id}
+                          key={`slot-item-${item?.item_id ?? 'x'}-${itemIdx}`}
                           item={item}
                           planDate={selectedDate}
                           shoppingList={shoppingList}
@@ -1336,10 +1785,12 @@ export default function MealPlanScreen({
         favRecipes={favRecipes}
         favMealSets={favMealSets}
         suggestions={suggestions}
+        suggestionMeta={suggestionMeta}
         loadingSuggestions={loadingSuggestions}
         onClose={() => setAddModal((m) => ({ ...m, visible: false }))}
         onAddRecipe={handleAddRecipe}
         onAddMealSet={handleAddMealSet}
+        onOpenDetail={onOpenRecipeDetail}
         onLoadSuggestions={loadSuggestions}
       />
 
@@ -1353,7 +1804,9 @@ export default function MealPlanScreen({
       <UserPreferenceModal
         visible={prefModalVisible}
         onClose={() => setPrefModalVisible(false)}
-        onSaved={() => {
+        onSaved={(savedPref) => {
+          if (savedPref) setUserPreference(savedPref);
+          loadBalanceAdvice();
           if (addModal.visible) loadSuggestions();
         }}
       />
@@ -1518,7 +1971,126 @@ const ss = StyleSheet.create({
   dayCellSelected: { backgroundColor: COLORS.primarySoft },
   dayLabel: { fontFamily: FONT_MEDIUM, fontSize: 11, color: COLORS.textMuted, marginBottom: 4 },
   dayLabelSelected: { color: COLORS.primaryDeep },
-  dayBubble: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
+  dayBubble: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center', position: 'relative' },
+  dayDoneBadge: {
+    position: 'absolute',
+    top: -3,
+    right: -4,
+    backgroundColor: COLORS.surface,
+    borderRadius: 999,
+  },
+  suggestMetaBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 10,
+    backgroundColor: COLORS.primarySoft,
+    borderWidth: 1,
+    borderColor: COLORS.primaryBorder,
+  },
+  suggestMetaText: {
+    flex: 1,
+    fontFamily: FONT_MEDIUM,
+    fontSize: 12,
+    color: COLORS.primaryDark,
+  },
+  balanceCard: {
+    borderRadius: 14,
+    padding: 12,
+    borderWidth: 1,
+    gap: 10,
+  },
+  balanceCardOver: {
+    backgroundColor: '#fef2f2',
+    borderColor: '#fecaca',
+  },
+  balanceCardUnder: {
+    backgroundColor: '#fffbeb',
+    borderColor: '#fde68a',
+  },
+  balanceCardBalanced: {
+    backgroundColor: COLORS.successSoft,
+    borderColor: COLORS.successBorderLight,
+  },
+  balanceHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  balanceTitle: {
+    fontFamily: FONT_BOLD,
+    fontSize: 13.5,
+    color: COLORS.text,
+  },
+  balanceSub: {
+    fontFamily: FONT_REGULAR,
+    fontSize: 12,
+    color: COLORS.textSecondary,
+    marginTop: 2,
+  },
+  balancePill: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  balancePillOver: { backgroundColor: '#fee2e2' },
+  balancePillUnder: { backgroundColor: '#fef3c7' },
+  balancePillBalanced: { backgroundColor: '#dcfce7' },
+  balancePillText: { fontFamily: FONT_BOLD, fontSize: 11.5 },
+  balancePillTextOver: { color: '#b91c1c' },
+  balancePillTextUnder: { color: '#b45309' },
+  balancePillTextBalanced: { color: COLORS.successDeep },
+  balanceSuggestWrap: {
+    gap: 6,
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(0,0,0,0.06)',
+    paddingTop: 8,
+  },
+  balanceSuggestLabel: {
+    fontFamily: FONT_BOLD,
+    fontSize: 12,
+    color: COLORS.text,
+  },
+  balanceRepRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: COLORS.surface,
+    padding: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  balanceRepImg: {
+    width: 38,
+    height: 38,
+    borderRadius: 8,
+    backgroundColor: COLORS.surfaceMuted,
+  },
+  balanceRepTitle: {
+    fontFamily: FONT_BOLD,
+    fontSize: 12.5,
+    color: COLORS.text,
+  },
+  balanceRepMeta: {
+    fontFamily: FONT_REGULAR,
+    fontSize: 11,
+    color: COLORS.textMuted,
+    marginTop: 1,
+  },
+  balanceRepBtn: {
+    backgroundColor: COLORS.primary,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  balanceRepBtnText: {
+    fontFamily: FONT_BOLD,
+    fontSize: 12,
+    color: COLORS.white,
+  },
   dayBubbleSelected: { backgroundColor: COLORS.primary },
   dayBubbleToday: { borderWidth: 1.5, borderColor: COLORS.primary },
   dayNum: { fontFamily: FONT_BOLD, fontSize: 13, color: COLORS.text },
@@ -1585,17 +2157,41 @@ const ss = StyleSheet.create({
   slotItemWrap: { gap: 4 },
   slotItemCooked: { opacity: 0.85 },
   slotItemSetTag: { fontFamily: FONT_MEDIUM, fontSize: 11, color: COLORS.infoDark },
-  setRecipesList: { paddingLeft: 32, gap: 4, paddingBottom: 4 },
+  setExpandBtn: {
+    marginTop: 2,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 10,
+    backgroundColor: COLORS.primarySoft,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  setExpandBtnText: {
+    fontFamily: FONT_BOLD,
+    fontSize: 12,
+    color: COLORS.primaryDark,
+  },
+  setRecipesList: { paddingLeft: 12, gap: 6, paddingTop: 4, paddingBottom: 4 },
   setRecipeRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    paddingVertical: 4,
-    paddingHorizontal: 8,
+    gap: 8,
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.surface,
+  },
+  setRecipeThumb: {
+    width: 34,
+    height: 34,
     borderRadius: 8,
     backgroundColor: COLORS.surfaceMuted,
   },
-  setRecipeName: { flex: 1, fontFamily: FONT_MEDIUM, fontSize: 12.5, color: COLORS.textBody },
+  setRecipeName: { fontFamily: FONT_BOLD, fontSize: 12.5, color: COLORS.text },
+  setRecipeMeta: { fontFamily: FONT_REGULAR, fontSize: 11, color: COLORS.textMuted, marginTop: 1 },
   dayHeaderActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   shopQuickBtn: {
     flexDirection: 'row',
@@ -1758,6 +2354,62 @@ const ss = StyleSheet.create({
   suggestTitle: { fontFamily: FONT_BOLD, fontSize: 14, color: COLORS.text },
   suggestCal: { fontFamily: FONT_REGULAR, fontSize: 12, color: COLORS.textMuted, marginTop: 2 },
   suggestReason: { fontFamily: FONT_MEDIUM, fontSize: 11, color: COLORS.primaryDark, marginTop: 2 },
+  mealSetCard: {
+    backgroundColor: COLORS.surface,
+    padding: 10,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    gap: 8,
+  },
+  mealSetTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  mealSetHeaderTouch: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  mealSetAddBtn: {
+    padding: 4,
+  },
+  mealSetInnerList: {
+    gap: 8,
+    paddingTop: 2,
+  },
+  mealSetInnerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.background,
+  },
+  mealSetInnerImg: {
+    width: 44,
+    height: 44,
+    borderRadius: 8,
+    backgroundColor: COLORS.surfaceMuted,
+  },
+  mealSetInnerBody: {
+    flex: 1,
+  },
+  mealSetInnerTitle: {
+    fontFamily: FONT_BOLD,
+    fontSize: 13.5,
+    color: COLORS.text,
+  },
+  mealSetInnerMeta: {
+    fontFamily: FONT_REGULAR,
+    fontSize: 11.5,
+    color: COLORS.textMuted,
+    marginTop: 2,
+  },
   overlayBackdrop: {
     flex: 1,
     backgroundColor: 'rgba(15, 23, 42, 0.45)',

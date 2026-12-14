@@ -277,7 +277,11 @@ export default function UserUpgradeScreen({
         shopping: onNavigateShopping,
       }}
     >
-      <ScrollView style={styles.container} contentContainerStyle={styles.scrollContent}>
+      <ScrollView
+        contentContainerStyle={styles.scrollContent}
+        contentInsetAdjustmentBehavior="never"
+        automaticallyAdjustContentInsets={false}
+      >
         {user?.premium ? (
           <AppCard variant="warning" style={styles.currentPlanBox}>
             <View style={styles.premiumHeader}>
@@ -424,7 +428,7 @@ export default function UserUpgradeScreen({
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  scrollContent: { padding: 20, paddingBottom: 40 },
+  scrollContent: { paddingHorizontal: 16, paddingTop: 10, paddingBottom: 32 },
   header: { alignItems: 'center', marginBottom: 30 },
   title: { fontSize: 28, fontWeight: '900', color: COLORS.text },
   subtitle: { fontSize: 14, color: COLORS.textMuted, marginTop: 8, textAlign: 'center' },

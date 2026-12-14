@@ -1,6 +1,8 @@
 import React, { Component, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Animated, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Animated, Platform, Pressable, processColor, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { StatusBar } from 'expo-status-bar';
+import { requireOptionalNativeModule } from 'expo-modules-core';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as WebBrowser from 'expo-web-browser';
 import { BrandLogo, COLORS, SafeTopView, THEME, UnifiedChromeProvider } from './src/root';
@@ -256,6 +258,15 @@ export default function App() {
         history: current.history.slice(0, -1),
       };
     });
+  }, []);
+
+  useEffect(() => {
+    try {
+      const systemUI = requireOptionalNativeModule('ExpoSystemUI');
+      if (systemUI?.setBackgroundColorAsync) {
+        systemUI.setBackgroundColorAsync(processColor(COLORS.primarySoft))?.catch?.(() => {});
+      }
+    } catch (_) {}
   }, []);
 
   const handleSuggestTabPress = useCallback(() => {
@@ -788,7 +799,8 @@ export default function App() {
   );
 
   return (
-    <SafeAreaProvider>
+    <SafeAreaProvider style={{ backgroundColor: COLORS.primarySoft }}>
+      <StatusBar style="dark" backgroundColor={COLORS.primarySoft} />
       <AppErrorBoundary
         onReset={() => {
           setAccountMenuOpen(false);
@@ -800,7 +812,7 @@ export default function App() {
         {bootstrapping ? (
           <BootSplashScreen />
         ) : (
-        <View style={styles.rootShell}>
+        <View style={[styles.rootShell, isAuthScreenActive && { backgroundColor: COLORS.primarySoft }]}>
           <UnifiedChromeProvider
             insideUnifiedShell
             setPagerSwipeLocked={setPagerSwipeLocked}
@@ -972,6 +984,7 @@ export default function App() {
                 enabled
                 onSwipeBack={() => goBack(activeScreen === 'register' ? 'login' : 'home')}
                 resetKey={activeScreen}
+                transparentRoot
               >
                 {activeScreen === 'login' ? (
                   <LoginScreen
@@ -1078,7 +1091,7 @@ const styles = StyleSheet.create({
     bottom: 0,
     width: '100%',
     height: '100%',
-    backgroundColor: 'transparent',
+    backgroundColor: COLORS.background,
     zIndex: 20,
     elevation: 20,
     overflow: 'hidden',

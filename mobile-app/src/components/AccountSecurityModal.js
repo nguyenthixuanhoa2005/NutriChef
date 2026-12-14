@@ -431,7 +431,7 @@ export default function AccountSecurityModal({ visible, onClose, user, onUserUpd
 
         <View style={styles.sectionCard}>
           <View style={styles.rowBetween}>
-            <Text style={styles.sectionTitle}>Thiết bị & Phiên đăng nhập ({sessions.length})</Text>
+            <Text style={styles.sectionTitle}>Thiết bị đăng nhập ({sessions.length})</Text>
             {sessions.length > 1 ? (
               <Pressable onPress={handleRevokeOthers} disabled={loadingSessions}>
                 <Text style={styles.revokeAllText}>Đăng xuất máy khác</Text>

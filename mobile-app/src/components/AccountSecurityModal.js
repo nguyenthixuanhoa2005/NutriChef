@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { Alert, Image, Linking, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import React, { useEffect, useRef, useState } from 'react';
+import { Alert, AppState, Image, Linking, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 import { AppButton, AppInput, AppModal, COLORS, THEME } from '../root';
 import PasswordChecklist, { isStrongPassword } from './PasswordChecklist';
@@ -34,34 +34,68 @@ export default function AccountSecurityModal({ visible, onClose, user, onUserUpd
   const [sessions, setSessions] = useState([]);
   const [securityAlerts, setSecurityAlerts] = useState([]);
   const [loadingSessions, setLoadingSessions] = useState(false);
+  const pollingInFlightRef = useRef(false);
 
-  const loadSecurityData = async () => {
+  const refreshSecurityDataSilently = async () => {
+    if (pollingInFlightRef.current) return;
+    pollingInFlightRef.current = true;
     try {
-      setLoadingSessions(true);
       const [sessionsRes, alertsRes] = await Promise.all([
         fetchActiveSessions().catch(() => null),
         fetchSecurityAlerts().catch(() => null),
       ]);
-      setSessions(Array.isArray(sessionsRes?.sessions) ? sessionsRes.sessions : []);
-      setSecurityAlerts(Array.isArray(alertsRes?.alerts) ? alertsRes.alerts : []);
+      if (sessionsRes) {
+        setSessions(Array.isArray(sessionsRes?.sessions) ? sessionsRes.sessions : []);
+      }
+      if (alertsRes) {
+        setSecurityAlerts(Array.isArray(alertsRes?.alerts) ? alertsRes.alerts : []);
+      }
+    } finally {
+      pollingInFlightRef.current = false;
+    }
+  };
+
+  const loadSecurityData = async () => {
+    try {
+      setLoadingSessions(true);
+      await refreshSecurityDataSilently();
     } finally {
       setLoadingSessions(false);
     }
   };
 
   useEffect(() => {
-    if (visible) {
-      setTwoFactorEnabled(Boolean(user?.twoFactorEnabled));
-      setPending2FA(null);
-      setTwoFactorOtp('');
-      setTotpSetup(null);
-      setCurrentPassword('');
-      setNewPassword('');
-      setConfirmPassword('');
-      setPwOtp('');
-      setEmailOtpSentMessage('');
-      loadSecurityData();
+    if (!visible) {
+      return undefined;
     }
+
+    setTwoFactorEnabled(Boolean(user?.twoFactorEnabled));
+    setPending2FA(null);
+    setTwoFactorOtp('');
+    setTotpSetup(null);
+    setCurrentPassword('');
+    setNewPassword('');
+    setConfirmPassword('');
+    setPwOtp('');
+    setEmailOtpSentMessage('');
+    loadSecurityData();
+
+    const intervalId = setInterval(() => {
+      if (AppState.currentState === 'active') {
+        refreshSecurityDataSilently();
+      }
+    }, 4000);
+
+    const appStateSub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        refreshSecurityDataSilently();
+      }
+    });
+
+    return () => {
+      clearInterval(intervalId);
+      appStateSub?.remove?.();
+    };
   }, [visible, user?.twoFactorEnabled]);
 
   const handleRevokeSession = async (tokenId) => {
@@ -69,6 +103,7 @@ export default function AccountSecurityModal({ visible, onClose, user, onUserUpd
       setLoadingSessions(true);
       await revokeSession(tokenId);
       setSessions((prev) => prev.filter((s) => s.tokenId !== tokenId));
+      await refreshSecurityDataSilently();
       Alert.alert('Thành công', 'Đã đăng xuất thiết bị này.');
     } catch (error) {
       Alert.alert('Lỗi', getFriendlyErrorMessage(error, 'Không thể đăng xuất thiết bị.'));

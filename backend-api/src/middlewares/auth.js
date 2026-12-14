@@ -84,6 +84,14 @@ const saveRefreshToken = async (userId, refreshToken, req) => {
 
     if (deviceId && created?.token_id) {
         await prisma.$executeRawUnsafe(
+            `UPDATE refresh_token
+             SET is_revoked = TRUE
+             WHERE user_id = $1 AND device_id = $2 AND token_id <> $3 AND is_revoked = FALSE`,
+            Number(userId),
+            deviceId,
+            Number(created.token_id)
+        ).catch(() => {});
+        await prisma.$executeRawUnsafe(
             `UPDATE refresh_token SET device_id = $1, last_seen_at = NOW() WHERE token_id = $2`,
             deviceId,
             Number(created.token_id)

@@ -13,6 +13,7 @@ export function SearchBar({
   onClear,
   editable = true,
   onFocus,
+  rightAccessory = null,
   style,
   inputStyle,
 }) {
@@ -37,6 +38,7 @@ export function SearchBar({
           pointerEvents="none"
           style={[styles.input, inputStyle]}
         />
+        {rightAccessory}
       </Pressable>
     );
   }
@@ -58,6 +60,7 @@ export function SearchBar({
           <Feather name="x-circle" size={17} color={COLORS.textPlaceholder} />
         </Pressable>
       ) : null}
+      {rightAccessory}
     </View>
   );
 }

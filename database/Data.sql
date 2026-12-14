@@ -263,47 +263,47 @@ VALUES
 -- Món 2: Thịt bò xào hành tây
 (1, 'Thịt bò xào hành tây', 'Thịt bò xào hành tây siêu ngon', 
 '[{"id": 2, "name": "Thịt bò nạc", "qty": 400, "unit": "g"}, {"id": 17, "name": "Hành tây", "qty": 1, "unit": "củ"}, {"id": 23, "name": "Nước mắm", "qty": 30, "unit": "ml"}]'::JSONB,
-'[{"step": 1, "content": "Sơ chế hành tây, thịt bò"}, {"step": 2, "content": "Xào hành tây gần chín"}, {"step": 3, "content": "Cho thịt bò vào đảo kèm mắm"}, {"step": 4, "content": "Xào khoảng 8 phút rồi cho ra đĩa"}]'::JSONB, 'MAIN_DISH', 25, 'EASY', 450),
+'[{"step": 1, "content": "Sơ chế hành tây, thịt bò", "video_url": "https://youtu.be/gVXmADG_79g"}, {"step": 2, "content": "Xào hành tây gần chín", "video_url": "https://youtu.be/a5Bfi910K8I"}, {"step": 3, "content": "Cho thịt bò vào đảo kèm mắm", "video_url": "https://youtu.be/wFLnE4oKL54"}, {"step": 4, "content": "Xào khoảng 8 phút rồi cho ra đĩa", "video_url": "https://youtu.be/CKq52rdM_x0"}]'::JSONB, 'MAIN_DISH', 25, 'EASY', 450),
 
 -- Món 3: Thịt bò xào gừng
 (1,  'Thịt bò xào gừng', 'Thịt bò xào gừng',
 '[{"id": 2, "name": "Thịt bò nạc", "qty": 400, "unit": "g"}, {"id": 20, "name": "Gừng", "qty": 1, "unit": "củ"}, {"id": 23, "name": "Nước mắm", "qty": 30, "unit": "ml"}]'::JSONB,
-'[{"step": 1, "content": "Lạo vỏ gừng"}, {"step": 2, "content": "Cho gừng vào xào qua trước"}, {"step": 3, "content": "Cho thịt bò vào đảo kèm mắm"}, {"step": 4, "content": "Xào khoảng 8 phút rồi cho ra đĩa"}]'::JSONB, 'MAIN_DISH', 20, 'MEDIUM', 480),
+'[{"step": 1, "content": "Lạo vỏ gừng", "video_url": "https://youtu.be/Xihjny3AhpU"}, {"step": 2, "content": "Cho gừng vào xào qua trước", "video_url": "https://youtu.be/hUIdT62yiNg"}, {"step": 3, "content": "Cho thịt bò vào đảo kèm mắm", "video_url": "https://youtu.be/uaJbt9d2xDQ"}, {"step": 4, "content": "Xào khoảng 8 phút rồi cho ra đĩa", "video_url": "https://youtu.be/yJ54XF-NRMg"}]'::JSONB, 'MAIN_DISH', 20, 'MEDIUM', 480),
 
 -- Món 4: Trứng chiên hành
 (1, 'Trứng chiên hành', 'Món ăn nhanh gọn', 
 '[{"id": 42, "name": "Trứng", "qty": 3, "unit": "quả"}, {"id": 30, "name": "Hành lá", "qty": 2, "unit": "nhánh"}, {"id": 21, "name": "Muối", "qty": 1, "unit": "thìa"}, {"id": 24, "name": "Dầu ăn", "qty": 5, "unit": "ml"} ]'::JSONB,
-'[{"step": 1, "content": "Đánh trứng kèm hành lá và muối"},{"step": 2, "content": "Cho dầu ăn vào chờ tầm 2 phút"}, {"step": 3, "content": "Cho trứng vào chảo"}, {"step": 4, "content": "Chờ 2 phút rồi lật trứng"},{"step": 5, "content": "Chờ thêm 2 phút rồi cho ra đĩa"}]'::JSONB, 'SIDE_DISH', 10, 'EASY', 220),
+'[{"step": 1, "content": "Đánh trứng kèm hành lá và muối", "video_url": "https://youtu.be/XkviW1edLko"}, {"step": 2, "content": "Cho dầu ăn vào chờ tầm 2 phút", "video_url": "https://youtu.be/duNESiZ3CLQ"}, {"step": 3, "content": "Cho trứng vào chảo", "video_url": "https://youtu.be/Q2ol08PrgP8"}, {"step": 4, "content": "Chờ 2 phút rồi lật trứng", "video_url": "https://youtu.be/jNl3Q55U434"}, {"step": 5, "content": "Chờ thêm 2 phút rồi cho ra đĩa", "video_url": "https://youtu.be/U3HzILvXlQc"}]'::JSONB, 'SIDE_DISH', 10, 'EASY', 220),
 
 -- Món 5: Cá hồi áp chảo
 (1, 'Cá hồi áp chảo', 'Món ăn sang trọng', 
 '[{"id": 4, "name": "Cá hồi", "qty": 200, "unit": "g"}, {"id": 43, "name": "Chanh", "qty": 0.5, "unit": "quả"}, {"id": 24, "name": "Dầu ăn", "qty": 5, "unit": "ml"}]'::JSONB,
-'[{"step": 1, "content": "Cho dầu ăn vào đợi khoảng 1 phút"},{"step": 2, "content": "Cho cá vào áp chảo"}, {"step": 3, "content": "Chờ khoảng 2 phút rồi lật lại"},  {"step": 4, "content": "Chờ 2 phút cho chín rồi mang ra đĩa và vắt chanh"}]'::JSONB, 'MAIN_DISH', 15, 'MEDIUM', 350),
+'[{"step": 1, "content": "Cho dầu ăn vào đợi khoảng 1 phút", "video_url": "https://youtu.be/RKi6S1cbBsc"}, {"step": 2, "content": "Cho cá vào áp chảo", "video_url": "https://youtu.be/Ve9Pz2SzQh8"}, {"step": 3, "content": "Chờ khoảng 2 phút rồi lật lại", "video_url": "https://youtu.be/TV7ICZyCQV0"}, {"step": 4, "content": "Chờ 2 phút cho chín rồi mang ra đĩa và vắt chanh", "video_url": "https://youtu.be/PcBkSqLFc1E"}]'::JSONB, 'MAIN_DISH', 15, 'MEDIUM', 350),
 
 -- Món 6: Thịt bò hầm cà rốt
 (1, 'Bò hầm cà rốt', 'Món bò hầm mềm', 
 '[{"id": 2, "name": "Thịt bò nạc", "qty": 500, "unit": "g"}, {"id": 12, "name": "Cà rốt", "qty": 2, "unit": "củ"}, {"id": 21, "name": "Muối", "qty": 1, "unit": "thìa"}]'::JSONB,
-'[{"step": 1, "content": "Ướp bò với muối tầm 30 đến 40 phút"}, {"step": 2, "content": "Hầm với cà rốt tầm 2 đến 3 tiếng cho nhừ"}]'::JSONB, 'MAIN_DISH', 90, 'HARD', 520),
+'[{"step": 1, "content": "Ướp bò với muối tầm 30 đến 40 phút", "video_url": "https://youtu.be/chaBQiAKD2k"}, {"step": 2, "content": "Hầm với cà rốt tầm 2 đến 3 tiếng cho nhừ", "video_url": "https://youtu.be/lg64KkDSB38"}]'::JSONB, 'MAIN_DISH', 90, 'HARD', 520),
 
 -- Món 7: Salad cà rốt chanh
 (1, 'Salad cà rốt chanh', 'Món khai vị giảm cân', 
 '[{"id": 12, "name": "Cà rốt", "qty": 2, "unit": "củ"}, {"id": 43, "name": "Chanh", "qty": 0.5, "unit": "quả"}]'::JSONB,
-'[{"step": 1, "content": "Lạo sạch cà rốt và rửa sạch"},{"step": 2, "content": "Bào sợi cà rốt"}, {"step": 3, "content": "Trộn nước cốt chanh"}]'::JSONB, 'SIDE_DISH', 10, 'EASY', 100),
+'[{"step": 1, "content": "Lạo sạch cà rốt và rửa sạch", "video_url": "https://youtu.be/eGwKUWf88yM"}, {"step": 2, "content": "Bào sợi cà rốt", "video_url": "https://youtu.be/hCMWSCBQzXA"}, {"step": 3, "content": "Trộn nước cốt chanh", "video_url": "https://youtu.be/GZX8bs1HiKw"}]'::JSONB, 'SIDE_DISH', 10, 'EASY', 100),
 
 -- Món 8: Nước chanh gừng
 (1, 'Nước chanh gừng', 'Thức uống giải cảm', 
 '[{"id": 43, "name": "Chanh", "qty": 1, "unit": "quả"},  {"id": 20, "name": "Gừng", "qty": 1, "unit": "củ"}]'::JSONB,
-'[{"step": 1, "content": "Giã gừng"}, {"step": 2, "content": "Pha nước chanh"}, {"step": 3, "content": "Cho gừng vào nước chanh"}]'::JSONB, 'DRINK', 5, 'EASY', 80),
+'[{"step": 1, "content": "Giã gừng", "video_url": "https://youtu.be/g2CQHx2KI8M"}, {"step": 2, "content": "Pha nước chanh", "video_url": "https://youtu.be/7BMfebivJNc"}, {"step": 3, "content": "Cho gừng vào nước chanh", "video_url": "https://youtu.be/2uv9OPpkjp8"}]'::JSONB, 'DRINK', 5, 'EASY', 80),
 
 -- Món 9: Đậu rán
 (1, 'Đậu rán', 'Món ăn đơn giản nhưng ngon siêu cấp', 
 '[{"id": 7, "name": "Đậu phụ", "qty": 3, "unit": "cái"}, {"id": 24, "name": "Dầu ăn", "qty": 5, "unit": "ml"}]'::JSONB,
-'[{"step": 1, "content": "Cắt đậu thành miếng vuông hoặc lát 3cm"},{"step": 2, "content": "Cho dầu ăn vào chảo chờ tầm 1 phút"}, {"step": 3, "content": "Cho đậu vào rán và lật khi chín"}]'::JSONB, 'MAIN_DISH', 30, 'EASY', 150),
+'[{"step": 1, "content": "Cắt đậu thành miếng vuông hoặc lát 3cm", "video_url": "https://youtu.be/NNAdfRNE97Q"}, {"step": 2, "content": "Cho dầu ăn vào chảo chờ tầm 1 phút", "video_url": "https://youtu.be/kYfyy9s235k"}, {"step": 3, "content": "Cho đậu vào rán và lật khi chín", "video_url": "https://youtu.be/jNMFum3DRM8"}]'::JSONB, 'MAIN_DISH', 30, 'EASY', 150),
 
 -- Món 10: Bún đậu mắm tôm
 (1, 'Bún đậu mắm tôm', 'Món bún đậu như tên', 
 '[{"id": 7, "name": "Đậu phụ", "qty": 5, "unit": "cái"}, {"id": 24, "name": "Dầu ăn", "qty": 10, "unit": "ml"}, {"id": 36, "name": "Mắm tôm", "qty": 15, "unit": "ml"}, {"id": 40, "name": "Bún tươi", "qty": 1, "unit": "cân"}]'::JSONB,
-'[{"step": 1, "content": "Cắt đậu thành miếng vuông hoặc lát 3cm"},{"step": 2, "content": "Cho dầu ăn vào chảo chờ tầm 1 phút"}, {"step": 3, "content": "Cho đậu vào rán và lật khi chín"},{"step": 4, "content": "Bày ra đĩa kèm mắm tôm và bún"}]'::JSONB, 'MAIN_DISH', 15, 'EASY', 420),
+'[{"step": 1, "content": "Cắt đậu thành miếng vuông hoặc lát 3cm", "video_url": "https://youtu.be/SGsuw34PROQ"}, {"step": 2, "content": "Cho dầu ăn vào chảo chờ tầm 1 phút", "video_url": "https://youtu.be/D19l5A_z1Mk"}, {"step": 3, "content": "Cho đậu vào rán và lật khi chín", "video_url": "https://youtu.be/z89y7oAXfbg"}, {"step": 4, "content": "Bày ra đĩa kèm mắm tôm và bún", "video_url": "https://youtu.be/kqZFKPUvRsA"}]'::JSONB, 'MAIN_DISH', 15, 'EASY', 420),
 
 -- Món 11: Salad gà cà rốt
 (1, 'Salad gà cà rốt', 'Món ăn giàu protein và chất xơ', 

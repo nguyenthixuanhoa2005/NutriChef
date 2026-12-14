@@ -15,7 +15,8 @@ import {
   View,
 } from 'react-native';
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
-import { authRequest, request } from '../services/client';
+import * as ImagePicker from 'expo-image-picker';
+import { authRequest, request, uploadFormData } from '../services/client';
 import { getFriendlyErrorMessage } from '../utils/errorMessages';
 import {
   COLORS,
@@ -376,6 +377,8 @@ export default function HomeScreen({
 }) {
   const [searchText, setSearchText] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [detectingDish, setDetectingDish] = useState(false);
+  const [dishScanResult, setDishScanResult] = useState(null);
   const [selectedDishFilter, setSelectedDishFilter] = useState('ALL');
   const [spotlightRecipes, setSpotlightRecipes] = useState([]);
   const [spotlightIndex, setSpotlightIndex] = useState(0);
@@ -634,6 +637,177 @@ export default function HomeScreen({
     }
   }, [isGuest, promptLogin]);
 
+  const handleSearchTextChange = useCallback((nextText) => {
+    setSearchText(nextText);
+    if (!String(nextText || '').trim()) {
+      setDishScanResult(null);
+    }
+  }, []);
+
+  const buildDishFilePayload = useCallback(async (asset) => {
+    const fallbackName = 'dish.jpg';
+    const fallbackType = 'image/jpeg';
+
+    if (Platform.OS === 'web') {
+      if (asset?.file) {
+        return {
+          file: asset.file,
+          name: asset.fileName || asset.file.name || fallbackName,
+        };
+      }
+      if (asset?.uri) {
+        const blobResponse = await fetch(asset.uri);
+        const blob = await blobResponse.blob();
+        const fileType = asset.mimeType || blob.type || fallbackType;
+        const fileName = asset.fileName || fallbackName;
+        return {
+          file: new File([blob], fileName, { type: fileType }),
+          name: fileName,
+        };
+      }
+      return null;
+    }
+
+    if (!asset?.uri) {
+      return null;
+    }
+
+    return {
+      uri: asset.uri,
+      name: asset.fileName || fallbackName,
+      type: asset.mimeType || fallbackType,
+    };
+  }, []);
+
+  const detectDishFromAsset = useCallback(async (asset) => {
+    if (!asset?.uri && !asset?.file) {
+      return;
+    }
+
+    setDetectingDish(true);
+    try {
+      const formData = new FormData();
+      const filePayload = await buildDishFilePayload(asset);
+      if (!filePayload) {
+        throw new Error('Không thể đọc ảnh đã chọn.');
+      }
+
+      if (Platform.OS === 'web') {
+        formData.append('file', filePayload.file, filePayload.name);
+      } else {
+        formData.append('file', filePayload);
+      }
+
+      let { ok, status, data } = await uploadFormData('/api/ai/detect-dish', formData);
+      if (!ok && status === 404) {
+        const directRes = await fetch('https://nutrichef-ai-service.onrender.com/detect/dish', {
+          method: 'POST',
+          body: formData,
+        });
+        const directData = await directRes.json().catch(() => ({}));
+        ok = directRes.ok;
+        data = directData;
+      }
+      if (!mountedRef.current) {
+        return;
+      }
+
+      const detectedDish = String(data?.detected_dish || '').trim();
+      if (ok && detectedDish) {
+        setDishScanResult({
+          detected_dish: detectedDish,
+          confidence: Number(data?.confidence || 0),
+          recipe_id: data?.recipe_id ?? null,
+          top_predictions: Array.isArray(data?.top_predictions) ? data.top_predictions : [],
+        });
+        setSelectedDishFilter('ALL');
+        setSearchText(detectedDish);
+        setDebouncedSearch(detectedDish);
+        return;
+      }
+
+      Alert.alert(
+        'Chưa nhận diện được món ăn',
+        getFriendlyErrorMessage(
+          { message: data?.error || data?.message || '' },
+          'AI chưa nhận diện được món ăn trong ảnh. Hãy thử ảnh rõ hơn.'
+        )
+      );
+    } catch (error) {
+      if (mountedRef.current) {
+        Alert.alert(
+          'Lỗi nhận diện món ăn',
+          getFriendlyErrorMessage(error, 'Không thể kết nối AI lúc này. Vui lòng thử lại sau.')
+        );
+      }
+    } finally {
+      if (mountedRef.current) {
+        setDetectingDish(false);
+      }
+    }
+  }, [buildDishFilePayload]);
+
+  const pickDishImageFromLibrary = useCallback(async () => {
+    const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (status !== 'granted') {
+      Alert.alert('Cần quyền', 'Vui lòng cấp quyền truy cập thư viện ảnh để tìm món ăn.');
+      return;
+    }
+
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      allowsEditing: true,
+      aspect: [4, 3],
+      quality: 0.75,
+    });
+
+    if (!result.canceled && result.assets?.[0]) {
+      detectDishFromAsset(result.assets[0]);
+    }
+  }, [detectDishFromAsset]);
+
+  const takeDishPhotoWithCamera = useCallback(async () => {
+    const { status } = await ImagePicker.requestCameraPermissionsAsync();
+    if (status !== 'granted') {
+      Alert.alert('Cần quyền', 'Vui lòng cấp quyền Camera để chụp ảnh món ăn.');
+      return;
+    }
+
+    const result = await ImagePicker.launchCameraAsync({
+      allowsEditing: true,
+      aspect: [4, 3],
+      quality: 0.75,
+    });
+
+    if (!result.canceled && result.assets?.[0]) {
+      detectDishFromAsset(result.assets[0]);
+    }
+  }, [detectDishFromAsset]);
+
+  const handleSearchCameraPress = useCallback(() => {
+    if (detectingDish) {
+      return;
+    }
+    if (isGuest) {
+      Keyboard.dismiss();
+      promptLogin();
+      return;
+    }
+    if (Platform.OS === 'web') {
+      pickDishImageFromLibrary();
+      return;
+    }
+    Alert.alert(
+      'Tìm món ăn bằng hình ảnh',
+      'Chọn ảnh món ăn để AI nhận diện tên món và tìm công thức.',
+      [
+        { text: 'Chụp ảnh', onPress: takeDishPhotoWithCamera },
+        { text: 'Chọn từ thư viện', onPress: pickDishImageFromLibrary },
+        { text: 'Hủy', style: 'cancel' },
+      ]
+    );
+  }, [detectingDish, isGuest, pickDishImageFromLibrary, promptLogin, takeDishPhotoWithCamera]);
+
   const handleQuickAction = useCallback(
     (callback) => {
       if (isGuest) {
@@ -857,7 +1031,7 @@ export default function HomeScreen({
 
               <SearchBar
                 value={searchText}
-                onChangeText={setSearchText}
+                onChangeText={handleSearchTextChange}
                 placeholder="Tìm món ăn, tên đầu bếp..."
                 editable={!isGuest}
                 onFocus={() => {
@@ -866,9 +1040,95 @@ export default function HomeScreen({
                     promptLogin();
                   }
                 }}
+                rightAccessory={(
+                  <Pressable
+                    onPress={handleSearchCameraPress}
+                    disabled={detectingDish}
+                    hitSlop={8}
+                    style={styles.searchCameraBtn}
+                    accessibilityLabel="Tìm món ăn bằng hình ảnh"
+                  >
+                    {detectingDish ? (
+                      <ActivityIndicator size="small" color={COLORS.primary} />
+                    ) : (
+                      <MaterialCommunityIcons
+                        name="camera-outline"
+                        size={20}
+                        color={COLORS.primaryDark}
+                      />
+                    )}
+                  </Pressable>
+                )}
                 style={styles.searchBarFloating}
                 inputStyle={styles.searchInputPremium}
               />
+
+              {dishScanResult ? (
+                <View style={styles.dishScanBanner}>
+                  <View style={styles.dishScanHeader}>
+                    <View style={styles.dishScanTitleRow}>
+                      <MaterialCommunityIcons
+                        name="sparkles"
+                        size={16}
+                        color={COLORS.primaryDark}
+                      />
+                      <Text style={styles.dishScanTitle} numberOfLines={1}>
+                        AI nhận diện: {dishScanResult.detected_dish}
+                      </Text>
+                      {dishScanResult.confidence > 0 ? (
+                        <View style={styles.dishScanConfBadge}>
+                          <Text style={styles.dishScanConfText}>
+                            {Math.round(dishScanResult.confidence * 100)}%
+                          </Text>
+                        </View>
+                      ) : null}
+                    </View>
+                    <View style={styles.dishScanActions}>
+                      {dishScanResult.recipe_id ? (
+                        <Pressable
+                          onPress={() => onOpenRecipeDetail?.(dishScanResult.recipe_id)}
+                          style={styles.dishScanDetailBtn}
+                        >
+                          <Text style={styles.dishScanDetailText}>Xem món</Text>
+                        </Pressable>
+                      ) : null}
+                      <Pressable
+                        onPress={() => setDishScanResult(null)}
+                        hitSlop={8}
+                        style={styles.dishScanCloseBtn}
+                      >
+                        <Feather name="x" size={15} color={COLORS.textMuted} />
+                      </Pressable>
+                    </View>
+                  </View>
+
+                  {dishScanResult.top_predictions.length > 1 ? (
+                    <View style={styles.dishScanChipsRow}>
+                      {dishScanResult.top_predictions.slice(1, 4).map((pred, idx) => {
+                        const label = String(pred?.name_vi || '').trim();
+                        if (!label) {
+                          return null;
+                        }
+                        return (
+                          <Pressable
+                            key={`${pred?.class_id ?? idx}-${label}`}
+                            onPress={() => {
+                              setSelectedDishFilter('ALL');
+                              setSearchText(label);
+                              setDebouncedSearch(label);
+                            }}
+                            style={styles.dishScanAltChip}
+                          >
+                            <Text style={styles.dishScanAltChipText} numberOfLines={1}>
+                              {label}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  ) : null}
+                </View>
+              ) : null}
 
               <Pressable
                 style={({ pressed }) => [styles.heroBannerCard, pressed && styles.cardPressed]}
@@ -1133,7 +1393,7 @@ export default function HomeScreen({
             onPress={() => flatListRef.current?.scrollToOffset({ offset: 0, animated: true })}
           >
             <Feather name="arrow-up" size={17} color={COLORS.white} />
-            <Text style={styles.scrollTopFabText}>Đầu trang</Text>
+            
           </Pressable>
         ) : null}
       </View>
@@ -1239,6 +1499,95 @@ const styles = StyleSheet.create({
   searchInputPremium: {
     fontWeight: '500',
     fontSize: 14.5,
+  },
+  searchCameraBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 11,
+    backgroundColor: COLORS.primarySoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dishScanBanner: {
+    backgroundColor: COLORS.primarySoft,
+    borderWidth: 1,
+    borderColor: COLORS.primaryBorder,
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginTop: -6,
+    marginBottom: 12,
+    gap: 8,
+  },
+  dishScanHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  dishScanTitleRow: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  dishScanTitle: {
+    flexShrink: 1,
+    fontSize: 13,
+    fontFamily: THEME.fonts.bold,
+    fontWeight: '700',
+    color: COLORS.primaryDark,
+  },
+  dishScanConfBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 8,
+    backgroundColor: COLORS.surface,
+  },
+  dishScanConfText: {
+    fontSize: 11,
+    fontFamily: THEME.fonts.bold,
+    fontWeight: '700',
+    color: COLORS.primaryDark,
+  },
+  dishScanActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  dishScanDetailBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 10,
+    backgroundColor: COLORS.primary,
+  },
+  dishScanDetailText: {
+    fontSize: 11.5,
+    fontFamily: THEME.fonts.bold,
+    fontWeight: '700',
+    color: COLORS.white,
+  },
+  dishScanCloseBtn: {
+    padding: 2,
+  },
+  dishScanChipsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  dishScanAltChip: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.primaryBorder,
+  },
+  dishScanAltChipText: {
+    fontSize: 11.5,
+    fontFamily: THEME.fonts.medium,
+    fontWeight: '600',
+    color: COLORS.textHeading,
   },
   heroBannerCard: {
     flexDirection: 'row',

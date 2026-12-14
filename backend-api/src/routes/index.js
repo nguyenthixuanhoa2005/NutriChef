@@ -7,6 +7,7 @@ const { upload } = require('../middlewares/upload');
 const asyncHandler = require('../errors/asyncHandler');
 const {
     detectIngredients,
+    detectDish,
     getAllIngredientsInternal,
 } = require('../controllers/ingredientController');
 const { getCloudinaryConfigSummary } = require('../services/cloudinaryService');
@@ -24,6 +25,7 @@ router.get('/internal/cloudinary-config', (req, res) => {
 
 // --- AI ---
 router.post('/ai/detect-ingredients', upload.single('file'), detectIngredients);
+router.post('/ai/detect-dish', upload.single('file'), detectDish);
 
 // --- Premium plans (standalone path, not under /payments) ---
 router.get('/premium-plans', getPremiumPlans);

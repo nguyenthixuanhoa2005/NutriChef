@@ -51,7 +51,10 @@ const maybeCreateDeviceApprovalRequest = async ({ user, req, loginMethod = 'PASS
          WHERE user_id = $1
            AND is_revoked = FALSE
            AND expired_at > NOW()
-           AND (device_id IS NULL OR device_id <> $2)
+           AND device_id IS NOT NULL
+           AND device_id <> $2
+           AND last_seen_at IS NOT NULL
+           AND last_seen_at > NOW() - INTERVAL '15 minutes'
          LIMIT 1`,
         Number(user.user_id),
         deviceId
@@ -1474,8 +1477,9 @@ const getPendingLoginApprovals = async (req, res) => {
     if (currentDeviceId && req.authUser?.sessionId) {
         await prisma.$executeRawUnsafe(
             `UPDATE refresh_token
-             SET device_id = $1
-             WHERE token_id = $2 AND user_id = $3 AND (device_id IS NULL OR device_id = '')`,
+             SET device_id = COALESCE(NULLIF(device_id, ''), $1),
+                 last_seen_at = NOW()
+             WHERE token_id = $2 AND user_id = $3`,
             currentDeviceId,
             Number(req.authUser.sessionId),
             userId

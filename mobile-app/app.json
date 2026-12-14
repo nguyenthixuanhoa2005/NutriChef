@@ -34,7 +34,7 @@
         "google": {
           "expoClientId": "706730754599-vlkeh2iin93jbosk4s102strl19k95kr.apps.googleusercontent.com",
           "iosClientId": "",
-          "androidClientId": "",
+          "androidClientId": "706730754599-db1f40bu1bseqtdo5fv2mg3f1ut4hikt.apps.googleusercontent.com",
           "webClientId": "706730754599-vlkeh2iin93jbosk4s102strl19k95kr.apps.googleusercontent.com",
           "redirectUri": "https://auth.expo.io/@nguyenthixuanhoa/AppGoiY"
         }

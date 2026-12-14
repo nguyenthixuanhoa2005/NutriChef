@@ -7,6 +7,7 @@ DROP TABLE IF EXISTS
     grocery_order_event,
     grocery_shipment,
     grocery_order,
+    login_approval_request,
     system_security_log,
     security_ban,
     login_history,
@@ -89,6 +90,8 @@ create table refresh_token (
 	user_id int not null,
 	token text not null,
 	expired_at timestamp not null, --thoi gian het han
+	device_id varchar (120),
+	last_seen_at timestamp,
 	device_info varchar (100),
 	ip_address varchar (50),
 	is_revoked boolean default false, --duoc thu hoi
@@ -442,6 +445,22 @@ CREATE TABLE IF NOT EXISTS system_security_log (
     device_info VARCHAR(150),
     path VARCHAR(255),
     detail TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Device-to-device login approval requests
+CREATE TABLE IF NOT EXISTS login_approval_request (
+    request_id SERIAL PRIMARY KEY,
+    request_token VARCHAR(120) UNIQUE NOT NULL,
+    user_id INT NOT NULL REFERENCES app_user(user_id) ON DELETE CASCADE,
+    device_id VARCHAR(120),
+    device_info VARCHAR(150),
+    ip_address VARCHAR(50),
+    login_method VARCHAR(30) DEFAULT 'PASSWORD',
+    status VARCHAR(30) NOT NULL DEFAULT 'PENDING',
+    approved_by_token_id INT,
+    expires_at TIMESTAMP NOT NULL,
+    resolved_at TIMESTAMP,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 

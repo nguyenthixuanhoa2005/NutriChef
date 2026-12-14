@@ -267,6 +267,11 @@ const ensureAuthSecurityReady = async () => {
     `);
 
     await prisma.$executeRawUnsafe(`
+        ALTER TABLE refresh_token
+        ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMP
+    `);
+
+    await prisma.$executeRawUnsafe(`
         CREATE TABLE IF NOT EXISTS login_approval_request (
             request_id SERIAL PRIMARY KEY,
             request_token VARCHAR(120) UNIQUE NOT NULL,

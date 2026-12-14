@@ -1655,7 +1655,7 @@ const respondLoginApproval = async (req, res) => {
            AND expires_at > NOW()
          RETURNING request_id`,
         nextStatus,
-        req.authUser?.sessionId ? Number(req.authUser.sessionId) : null,
+        req.authSessionId ? Number(req.authSessionId) : null,
         requestToken,
         userId
     );

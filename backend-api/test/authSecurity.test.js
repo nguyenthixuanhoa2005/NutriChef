@@ -677,4 +677,30 @@ describe('Auth security & password policy', () => {
             })
         );
     });
+
+    test('respondLoginApproval records req.authSessionId as approved_by_token_id', async () => {
+        prisma.$queryRawUnsafe.mockResolvedValue([{ request_id: 9 }]);
+
+        const res = createRes();
+        await authController.respondLoginApproval(
+            {
+                authUser: { user_id: 17 },
+                authSessionId: 301,
+                params: { requestToken: 'req-token-123' },
+                body: { action: 'APPROVE' },
+            },
+            res
+        );
+
+        expect(res.statusCode).toBe(200);
+        expect(res.body.status).toBe('success');
+        expect(res.body.action).toBe('APPROVE');
+        expect(prisma.$queryRawUnsafe).toHaveBeenCalledWith(
+            expect.stringContaining('approved_by_token_id = $2'),
+            'APPROVED',
+            301,
+            'req-token-123',
+            17
+        );
+    });
 });

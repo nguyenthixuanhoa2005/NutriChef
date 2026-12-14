@@ -12,6 +12,9 @@ import { WebView } from 'react-native-webview';
 import * as WebBrowser from 'expo-web-browser';
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 import { COLORS, THEME } from '../constants/theme';
+import { API_BASE_URL } from '../services/client';
+
+const HOSTED_EMBED_FALLBACK_URL = 'https://nutrichef-0lpm.onrender.com';
 
 export const extractYouTubeVideoId = (rawUrl) => {
   const input = String(rawUrl || '').trim();
@@ -35,103 +38,6 @@ export const extractYouTubeVideoId = (rawUrl) => {
   return null;
 };
 
-const buildPlayerHtml = (videoId, loopEnabled) => `
-<!DOCTYPE html>
-<html>
-<head>
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <style>
-    * { margin: 0; padding: 0; box-sizing: border-box; }
-    html, body { width: 100%; height: 100%; background: #0f172a; overflow: hidden; }
-    #player { width: 100%; height: 100%; }
-  </style>
-</head>
-<body>
-  <div id="player"></div>
-  <script src="https://www.youtube.com/iframe_api"></script>
-  <script>
-    var player = null;
-    var loopOn = ${loopEnabled ? 'true' : 'false'};
-    var isPlaying = true;
-
-    function notifyRN(payload) {
-      if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
-        window.ReactNativeWebView.postMessage(JSON.stringify(payload));
-      }
-    }
-
-    function onYouTubeIframeAPIReady() {
-      player = new YT.Player('player', {
-        videoId: '${videoId}',
-        playerVars: {
-          autoplay: 1,
-          playsinline: 1,
-          rel: 0,
-          modestbranding: 1,
-          controls: 1,
-          fs: 1,
-          enablejsapi: 1,
-          origin: 'https://www.youtube.com'
-        },
-        events: {
-          onReady: function(e) {
-            notifyRN({ type: 'ready' });
-            e.target.playVideo();
-          },
-          onStateChange: function(e) {
-            if (e.data === YT.PlayerState.PLAYING) {
-              isPlaying = true;
-              notifyRN({ type: 'state', playing: true });
-            } else if (e.data === YT.PlayerState.PAUSED) {
-              isPlaying = false;
-              notifyRN({ type: 'state', playing: false });
-            } else if (e.data === YT.PlayerState.ENDED) {
-              if (loopOn && player) {
-                player.seekTo(0, true);
-                player.playVideo();
-              } else {
-                isPlaying = false;
-                notifyRN({ type: 'state', playing: false });
-              }
-            }
-          },
-          onError: function(e) {
-            notifyRN({ type: 'error', code: e.data });
-          }
-        }
-      });
-    }
-
-    window.__ncSeekBy = function(delta) {
-      if (!player || typeof player.getCurrentTime !== 'function') return;
-      var dur = typeof player.getDuration === 'function' ? player.getDuration() : 9999;
-      var next = Math.max(0, Math.min(dur || 9999, player.getCurrentTime() + delta));
-      player.seekTo(next, true);
-    };
-
-    window.__ncTogglePlay = function() {
-      if (!player) return;
-      if (isPlaying) {
-        player.pauseVideo();
-      } else {
-        player.playVideo();
-      }
-    };
-
-    window.__ncReplay = function() {
-      if (!player) return;
-      player.seekTo(0, true);
-      player.playVideo();
-    };
-
-    window.__ncSetLoop = function(enabled) {
-      loopOn = Boolean(enabled);
-    };
-  </script>
-</body>
-</html>
-`;
-
 export default function YouTubeStepPlayer({
   videoUrl,
   label = 'Video hướng dẫn bước này',
@@ -144,24 +50,20 @@ export default function YouTubeStepPlayer({
   const [isPlaying, setIsPlaying] = useState(true);
   const [loopEnabled, setLoopEnabled] = useState(true);
   const [embedError, setEmbedError] = useState(false);
+  const [errorCode, setErrorCode] = useState(null);
 
   const webViewRef = useRef(null);
   const loopEnabledRef = useRef(loopEnabled);
   loopEnabledRef.current = loopEnabled;
 
-  // Keep WebView source strictly stable per videoId so state updates (loading, play/pause, loop)
-  // never reload the WKWebView iframe in a loop or trigger iOS memory pressure crashes.
-  // Use inline HTML with baseUrl='https://www.youtube.com' so YouTube iframe API accepts the
-  // embed origin — loading from a backend/ngrok URL causes error 150/152 on most videos.
+  // Load the embed wrapper over HTTPS so YouTube receives a valid HTTP Referer header
+  // (inline HTML with baseUrl='https://www.youtube.com' omits Referer and triggers error 152/153).
+  const embedBaseUrl = API_BASE_URL.startsWith('https://') ? API_BASE_URL : HOSTED_EMBED_FALLBACK_URL;
+  const embedPageUrl = videoId ? `${embedBaseUrl}/api/recipes/video-embed/${videoId}?loop=1` : null;
+
   const webViewSource = useMemo(
-    () =>
-      videoId
-        ? {
-            html: buildPlayerHtml(videoId, true),
-            baseUrl: 'https://www.youtube.com',
-          }
-        : null,
-    [videoId]
+    () => (embedPageUrl ? { uri: embedPageUrl } : null),
+    [embedPageUrl]
   );
 
   if (!videoId) {
@@ -200,6 +102,7 @@ export default function YouTubeStepPlayer({
           onPress={(e) => {
             e.stopPropagation();
             setEmbedError(false);
+            setErrorCode(null);
             setLoadingPlayer(true);
             setIsPlaying(true);
             setExpanded(true);
@@ -246,6 +149,7 @@ export default function YouTubeStepPlayer({
         onPress={(e) => {
           e.stopPropagation();
           setEmbedError(false);
+          setErrorCode(null);
           setLoadingPlayer(true);
           setIsPlaying(true);
           setExpanded(true);
@@ -327,7 +231,10 @@ export default function YouTubeStepPlayer({
             <MaterialCommunityIcons name="youtube" size={36} color="#FF0000" />
             <Text style={styles.errorTitle}>Không thể phát trong ứng dụng</Text>
             <Text style={styles.errorText}>
-              Video này bị giới hạn nhúng bởi chủ sở hữu.{'\n'}Bấm bên dưới để xem trực tiếp trên YouTube.
+              {errorCode === 152 || errorCode === 153
+                ? `Trình phát YouTube bị từ chối cấu hình/Referer (Mã ${errorCode}).`
+                : 'Video này bị giới hạn nhúng bởi chủ sở hữu.'}
+              {'\n'}Bấm bên dưới để xem trực tiếp trên YouTube.
             </Text>
             <Pressable style={styles.externalFallbackBtn} onPress={handleOpenExternal}>
               <MaterialCommunityIcons name="youtube" size={16} color={COLORS.white} />
@@ -343,6 +250,8 @@ export default function YouTubeStepPlayer({
               style={styles.webView}
               javaScriptEnabled
               domStorageEnabled
+              thirdPartyCookiesEnabled
+              sharedCookiesEnabled
               allowsInlineMediaPlayback
               mediaPlaybackRequiresUserAction={false}
               allowsFullscreenVideo
@@ -352,9 +261,13 @@ export default function YouTubeStepPlayer({
                 setLoadingPlayer(false);
                 setEmbedError(true);
               }}
-              onHttpError={() => {
-                setLoadingPlayer(false);
-                setEmbedError(true);
+              onHttpError={(event) => {
+                const failedUrl = String(event?.nativeEvent?.url || '');
+                const statusCode = Number(event?.nativeEvent?.statusCode || 0);
+                if (statusCode >= 400 && failedUrl.includes('/api/recipes/video-embed/')) {
+                  setLoadingPlayer(false);
+                  setEmbedError(true);
+                }
               }}
               onContentProcessDidTerminate={() => {
                 setLoadingPlayer(false);
@@ -371,6 +284,7 @@ export default function YouTubeStepPlayer({
                   } else if (msg.type === 'error') {
                     setLoadingPlayer(false);
                     if (msg.code === 101 || msg.code === 150 || msg.code === 152 || msg.code === 153) {
+                      setErrorCode(msg.code);
                       setEmbedError(true);
                     }
                   }

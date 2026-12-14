@@ -569,6 +569,7 @@ const renderYouTubeEmbedPage = (req, res) => {
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <meta name="referrer" content="strict-origin-when-cross-origin" />
+  <link rel="icon" href="data:," />
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     html, body { width: 100%; height: 100%; background: #0f172a; overflow: hidden; }
@@ -577,17 +578,18 @@ const renderYouTubeEmbedPage = (req, res) => {
 </head>
 <body>
   <div id="player"></div>
-  <script src="https://www.youtube.com/iframe_api"></script>
   <script>
-    var player = null;
-    var loopOn = ${loopEnabled ? 'true' : 'false'};
-    var isPlaying = true;
-
     function notifyRN(payload) {
       if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
         window.ReactNativeWebView.postMessage(JSON.stringify(payload));
       }
     }
+  </script>
+  <script src="https://www.youtube.com/iframe_api" onerror="notifyRN({ type: 'error', code: 153 })"></script>
+  <script>
+    var player = null;
+    var loopOn = ${loopEnabled ? 'true' : 'false'};
+    var isPlaying = true;
 
     function onYouTubeIframeAPIReady() {
       player = new YT.Player('player', {
@@ -600,7 +602,8 @@ const renderYouTubeEmbedPage = (req, res) => {
           controls: 1,
           fs: 1,
           enablejsapi: 1,
-          origin: window.location.origin
+          origin: window.location.origin,
+          widget_referrer: window.location.origin
         },
         events: {
           onReady: function(e) {

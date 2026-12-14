@@ -1,5 +1,6 @@
 const { prisma } = require('../src/config/db');
 const {
+    addPlanItem,
     upsertUserPreference,
     upsertReminderByDate,
     togglePlanItemCooked,
@@ -242,8 +243,77 @@ describe('mealPlanController', () => {
             expect.objectContaining({
                 status: 'success',
                 updatedCount: 2,
+                alreadyInPlan: true,
                 itemIds: [10, 11],
             })
         );
+    });
+
+    test('markRecipeCookedInPlan trả alreadyInPlan=false khi món chưa có trong lịch hôm đó', async () => {
+        prisma.meal_plan_item = {
+            findMany: jest.fn().mockResolvedValue([]),
+            updateMany: jest.fn(),
+        };
+
+        const req = {
+            authUser: { user_id: 7 },
+            params: { recipeId: '5' },
+            body: { plan_date: '2026-12-14' },
+        };
+        const res = createResMock();
+
+        await markRecipeCookedInPlan(req, res);
+
+        expect(prisma.meal_plan_item.updateMany).not.toHaveBeenCalled();
+        expect(res.json).toHaveBeenCalledWith(
+            expect.objectContaining({
+                status: 'success',
+                updatedCount: 0,
+                alreadyInPlan: false,
+                itemIds: [],
+            })
+        );
+    });
+
+    test('addPlanItem hỗ trợ tạo món mới với is_cooked=true khi user vừa nấu xong', async () => {
+        prisma.meal_plan = {
+            upsert: jest.fn().mockResolvedValue({ plan_id: 33 }),
+        };
+        prisma.meal_plan_item = {
+            aggregate: jest.fn().mockResolvedValue({ _max: { position: 0 } }),
+            create: jest.fn().mockResolvedValue({
+                item_id: 99,
+                plan_id: 33,
+                meal_time: 'dinner',
+                recipe_id: 5,
+                is_cooked: true,
+            }),
+        };
+
+        const req = {
+            authUser: { user_id: 7 },
+            body: {
+                plan_date: '2026-12-14',
+                meal_time: 'dinner',
+                recipe_id: 5,
+                is_cooked: true,
+            },
+        };
+        const res = createResMock();
+
+        await addPlanItem(req, res);
+
+        expect(prisma.meal_plan_item.create).toHaveBeenCalledWith(
+            expect.objectContaining({
+                data: expect.objectContaining({
+                    plan_id: 33,
+                    meal_time: 'dinner',
+                    recipe_id: 5,
+                    is_cooked: true,
+                    cooked_at: expect.any(Date),
+                }),
+            })
+        );
+        expect(res.status).toHaveBeenCalledWith(201);
     });
 });

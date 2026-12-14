@@ -282,6 +282,10 @@ const createRateLimiter = ({
     };
 };
 
+
+//RATE LIMIT
+//API: 80 req/min
+//AUTH: 20 req/min
 const apiRateLimiter = createRateLimiter({
     windowMs: 60 * 1000,
     max: 80,

@@ -44,6 +44,19 @@ const USE_NATIVE_DRIVER = Platform.OS !== 'web';
 const recipeDetailCache = new Map();
 const recipeScrollOffsets = new Map();
 
+const MEAL_SLOT_OPTIONS = [
+  { key: 'breakfast', label: 'Bữa sáng' },
+  { key: 'lunch', label: 'Bữa trưa' },
+  { key: 'dinner', label: 'Bữa tối' },
+];
+
+const getDefaultMealSlot = () => {
+  const hour = new Date().getHours();
+  if (hour < 10) return 'breakfast';
+  if (hour < 15) return 'lunch';
+  return 'dinner';
+};
+
 const setBoundedCache = (map, key, value) => {
   if (!key) return;
   if (map.has(key)) {
@@ -171,6 +184,10 @@ export default function RecipeDetailScreen({
   const [showCookingGuide, setShowCookingGuide] = useState(true);
   const [isCompleted, setIsCompleted] = useState(false);
   const [autoMarkedCooked, setAutoMarkedCooked] = useState(false);
+  const [alreadyInTodayPlan, setAlreadyInTodayPlan] = useState(false);
+  const [addedToTodayPlan, setAddedToTodayPlan] = useState(false);
+  const [addingToTodayPlan, setAddingToTodayPlan] = useState(false);
+  const [selectedMealSlot, setSelectedMealSlot] = useState(() => getDefaultMealSlot());
 
   // Music States
   const [musicModalVisible, setMusicModalVisible] = useState(false);
@@ -596,6 +613,11 @@ export default function RecipeDetailScreen({
       setCookingModeVisible(true);
       setShowCookingGuide(initialIndex === 0 && steps.length > 1);
       setIsCompleted(false);
+      setAutoMarkedCooked(false);
+      setAlreadyInTodayPlan(false);
+      setAddedToTodayPlan(false);
+      setAddingToTodayPlan(false);
+      setSelectedMealSlot(getDefaultMealSlot());
 
       if (steps.length > 0 && safeIndex > 0) {
         requestAnimationFrame(() => {
@@ -698,23 +720,58 @@ export default function RecipeDetailScreen({
           });
           if (data?.item?.is_cooked) {
             setAutoMarkedCooked(true);
+            setAlreadyInTodayPlan(true);
             onMealPlanCooked?.();
           }
         } else {
-          const todayIso = new Date().toISOString().slice(0, 10);
+          const targetDate = planDate || getTodayIso();
           const data = await authRequest(`/api/meal-plans/recipes/${recipeId}/cooked`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ plan_date: planDate || todayIso }),
+            body: JSON.stringify({ plan_date: targetDate }),
           });
           if ((data?.updatedCount || 0) > 0) {
             setAutoMarkedCooked(true);
+            setAlreadyInTodayPlan(true);
             onMealPlanCooked?.();
+          } else if (data?.alreadyInPlan) {
+            setAlreadyInTodayPlan(true);
           }
         }
       } catch {
         // Silent: cooking completion should never fail due to meal plan sync
       }
+    }
+  };
+
+  const handleAddToTodayMealPlan = async () => {
+    if (isGuest || !user || !recipeId || addingToTodayPlan || addedToTodayPlan) {
+      return;
+    }
+
+    const targetDate = planDate || getTodayIso();
+    try {
+      setAddingToTodayPlan(true);
+      await authRequest('/api/meal-plans/items', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          plan_date: targetDate,
+          meal_time: selectedMealSlot,
+          recipe_id: Number(recipeId),
+          is_cooked: true,
+        }),
+      });
+      setAddedToTodayPlan(true);
+      setAlreadyInTodayPlan(true);
+      onMealPlanCooked?.();
+    } catch (err) {
+      Alert.alert(
+        'Không thể thêm vào lịch',
+        getFriendlyErrorMessage(err, 'Vui lòng thử lại sau ít phút.')
+      );
+    } finally {
+      setAddingToTodayPlan(false);
     }
   };
 
@@ -1964,7 +2021,11 @@ export default function RecipeDetailScreen({
               </View>
             </>
           ) : (
-            <View style={styles.celebrationScreen}>
+            <ScrollView
+              style={styles.celebrationScroll}
+              contentContainerStyle={styles.celebrationScreen}
+              showsVerticalScrollIndicator={false}
+            >
               <View style={styles.celebrationContent}>
                 <MaterialCommunityIcons name="party-popper" size={96} color={COLORS.primary} />
                 <Text style={styles.congratsTitle}>Tuyệt vời!</Text>
@@ -1985,10 +2046,64 @@ export default function RecipeDetailScreen({
                   </View>
                 </View>
 
-                {autoMarkedCooked ? (
+                {autoMarkedCooked || addedToTodayPlan ? (
                   <View style={styles.autoCookedBadge}>
                     <Feather name="check-circle" size={16} color={COLORS.successDeep} />
-                    <Text style={styles.autoCookedBadgeText}>Đã tự động tích "Đã nấu" trong lịch nấu ăn</Text>
+                    <Text style={styles.autoCookedBadgeText}>
+                      {addedToTodayPlan
+                        ? `Đã thêm vào ${MEAL_SLOT_OPTIONS.find((m) => m.key === selectedMealSlot)?.label?.toLowerCase() || 'lịch nấu ăn'} hôm nay`
+                        : 'Đã tự động tích "Đã nấu" trong lịch nấu ăn'}
+                    </Text>
+                  </View>
+                ) : alreadyInTodayPlan ? (
+                  <View style={styles.autoCookedBadge}>
+                    <Feather name="check-circle" size={16} color={COLORS.successDeep} />
+                    <Text style={styles.autoCookedBadgeText}>Món này đã có trong lịch nấu ăn hôm nay</Text>
+                  </View>
+                ) : !isGuest && user && recipeId ? (
+                  <View style={styles.addPlanPromptCard}>
+                    <Text style={styles.addPlanPromptTitle}>
+                      Bạn đã nấu xong món {recipe?.title || 'này'}!
+                    </Text>
+                    <Text style={styles.addPlanPromptSub}>
+                      Bạn có muốn thêm vào lịch nấu ăn hôm nay không?
+                    </Text>
+                    <View style={styles.addPlanSlotRow}>
+                      {MEAL_SLOT_OPTIONS.map((slot) => {
+                        const selected = selectedMealSlot === slot.key;
+                        return (
+                          <Pressable
+                            key={slot.key}
+                            onPress={() => setSelectedMealSlot(slot.key)}
+                            style={[styles.addPlanSlotChip, selected && styles.addPlanSlotChipActive]}
+                            disabled={addingToTodayPlan}
+                          >
+                            <Text
+                              style={[
+                                styles.addPlanSlotChipText,
+                                selected && styles.addPlanSlotChipTextActive,
+                              ]}
+                            >
+                              {slot.label}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                    <Pressable
+                      onPress={handleAddToTodayMealPlan}
+                      disabled={addingToTodayPlan}
+                      style={[styles.addPlanActionBtn, addingToTodayPlan && styles.addPlanActionBtnDisabled]}
+                    >
+                      {addingToTodayPlan ? (
+                        <ActivityIndicator size="small" color={COLORS.white} />
+                      ) : (
+                        <>
+                          <Feather name="calendar" size={16} color={COLORS.white} />
+                          <Text style={styles.addPlanActionBtnText}>Thêm vào lịch nấu hôm nay</Text>
+                        </>
+                      )}
+                    </Pressable>
                   </View>
                 ) : null}
 
@@ -1999,7 +2114,7 @@ export default function RecipeDetailScreen({
                   <Text style={styles.backToDetailBtnText}>Quay lại công thức</Text>
                 </Pressable>
               </View>
-            </View>
+            </ScrollView>
           )}
         </SafeAreaView>
       </Modal>
@@ -3293,12 +3408,16 @@ const styles = StyleSheet.create({
     color: COLORS.textMuted,
     flexShrink: 1,
   },
-  celebrationScreen: {
+  celebrationScroll: {
     flex: 1,
+    backgroundColor: COLORS.surface,
+  },
+  celebrationScreen: {
+    flexGrow: 1,
     backgroundColor: COLORS.surface,
     alignItems: 'center',
     justifyContent: 'center',
-    padding: 32,
+    padding: 28,
   },
   celebrationContent: {
     alignItems: 'center',
@@ -3325,7 +3444,8 @@ const styles = StyleSheet.create({
   statsRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginTop: 32,
+    marginTop: 24,
+    marginBottom: 16,
     backgroundColor: COLORS.background,
     padding: 22,
     borderRadius: 22,
@@ -3347,7 +3467,7 @@ const styles = StyleSheet.create({
     color: COLORS.textPlaceholder,
   },
   backToDetailBtn: {
-    marginTop: 40,
+    marginTop: 12,
     backgroundColor: COLORS.primary,
     paddingHorizontal: 36,
     paddingVertical: 16,
@@ -3390,5 +3510,72 @@ const styles = StyleSheet.create({
     color: COLORS.successDeep,
     fontSize: 13,
     fontWeight: '700',
+  },
+  addPlanPromptCard: {
+    width: '100%',
+    backgroundColor: COLORS.background,
+    borderWidth: 1,
+    borderColor: COLORS.primaryBorder || COLORS.border,
+    borderRadius: 16,
+    padding: 14,
+    marginBottom: 12,
+    alignItems: 'center',
+  },
+  addPlanPromptTitle: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: COLORS.textHeading,
+    textAlign: 'center',
+  },
+  addPlanPromptSub: {
+    fontSize: 13,
+    color: COLORS.textSecondary,
+    textAlign: 'center',
+    marginTop: 4,
+    marginBottom: 10,
+  },
+  addPlanSlotRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 12,
+  },
+  addPlanSlotChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 99,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.surface,
+  },
+  addPlanSlotChipActive: {
+    backgroundColor: COLORS.primarySoft,
+    borderColor: COLORS.primary,
+  },
+  addPlanSlotChipText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: COLORS.textSecondary,
+  },
+  addPlanSlotChipTextActive: {
+    color: COLORS.primaryDark || COLORS.primary,
+  },
+  addPlanActionBtn: {
+    width: '100%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: COLORS.primary,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    borderRadius: 14,
+  },
+  addPlanActionBtnDisabled: {
+    opacity: 0.7,
+  },
+  addPlanActionBtnText: {
+    color: COLORS.white,
+    fontSize: 14,
+    fontWeight: '800',
   },
 });

@@ -119,7 +119,9 @@ const getWeekPlans = async (req, res) => {
 const addPlanItem = async (req, res) => {
     try {
         const userId = req.authUser.user_id;
-        const { plan_date, meal_time, recipe_id, meal_set_id, note } = req.body || {};
+        const { plan_date, meal_time, recipe_id, meal_set_id, note, is_cooked } = req.body || {};
+        const markCooked = Boolean(is_cooked);
+        const cookedAt = markCooked ? new Date() : null;
 
         const date = parseDateParam(plan_date);
         if (!date) return res.status(400).json({ status: 'error', message: 'plan_date không hợp lệ (YYYY-MM-DD)' });
@@ -168,6 +170,7 @@ const addPlanItem = async (req, res) => {
                             meal_set_id: null,
                             position: nextPos,
                             note: note ? String(note).slice(0, 255) : (mealSet.name ? String(mealSet.name).slice(0, 255) : null),
+                            ...(markCooked ? { is_cooked: true, cooked_at: cookedAt } : {}),
                         },
                         include: PLAN_ITEM_INCLUDE,
                     });
@@ -190,6 +193,7 @@ const addPlanItem = async (req, res) => {
                 meal_set_id: mealSetIdN,
                 position: nextPos,
                 note: note ? String(note).slice(0, 255) : null,
+                ...(markCooked ? { is_cooked: true, cooked_at: cookedAt } : {}),
             },
             include: PLAN_ITEM_INCLUDE,
         });
@@ -282,17 +286,19 @@ const markRecipeCookedInPlan = async (req, res) => {
             return res.status(400).json({ status: 'error', message: 'plan_date không hợp lệ (YYYY-MM-DD)' });
         }
 
-        const matchingItems = await prisma.meal_plan_item.findMany({
+        const allMatchingItems = await prisma.meal_plan_item.findMany({
             where: {
                 recipe_id: recipeId,
-                is_cooked: false,
                 meal_plan: { user_id: userId, plan_date: targetDate },
             },
-            select: { item_id: true },
+            select: { item_id: true, is_cooked: true },
         });
 
+        const alreadyInPlan = allMatchingItems.length > 0;
+        const matchingItems = allMatchingItems.filter((it) => it.is_cooked !== true);
+
         if (matchingItems.length === 0) {
-            return res.json({ status: 'success', updatedCount: 0, itemIds: [] });
+            return res.json({ status: 'success', updatedCount: 0, alreadyInPlan, itemIds: [] });
         }
 
         const itemIds = matchingItems.map((it) => it.item_id);
@@ -301,7 +307,7 @@ const markRecipeCookedInPlan = async (req, res) => {
             data: { is_cooked: true, cooked_at: new Date() },
         });
 
-        return res.json({ status: 'success', updatedCount: itemIds.length, itemIds });
+        return res.json({ status: 'success', updatedCount: itemIds.length, alreadyInPlan: true, itemIds });
     } catch (err) {
         console.error('❌ markRecipeCookedInPlan:', err.message);
         return res.status(500).json({ status: 'error', message: 'Lỗi đánh dấu món đã nấu trong lịch' });

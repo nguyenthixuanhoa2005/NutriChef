@@ -1,5 +1,6 @@
 'use strict';
 
+const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const axios = require('axios');
 const speakeasy = require('speakeasy');
@@ -21,6 +22,79 @@ const { LOGIN_EMAIL_REGEX, validateStrongPassword, requireBodyField } = require(
 const MAX_FAILED_LOGIN_ATTEMPTS = 10;
 const WARNING_THRESHOLD = 5;
 const OTP_EXPIRES_MS = 5 * 60 * 1000;
+const DEVICE_APPROVAL_EXPIRES_MS = 3 * 60 * 1000;
+
+const maybeCreateDeviceApprovalRequest = async ({ user, req, loginMethod = 'PASSWORD' }) => {
+    await ensureAuthSecurityReady();
+    const deviceId = String(req.headers?.['x-device-id'] || '').trim().slice(0, 120);
+    if (!deviceId) {
+        return null;
+    }
+
+    const sameDeviceRows = await prisma.$queryRawUnsafe(
+        `SELECT token_id FROM refresh_token
+         WHERE user_id = $1
+           AND is_revoked = FALSE
+           AND expired_at > NOW()
+           AND device_id = $2
+         LIMIT 1`,
+        Number(user.user_id),
+        deviceId
+    );
+
+    if (Array.isArray(sameDeviceRows) && sameDeviceRows.length > 0) {
+        return null;
+    }
+
+    const otherActiveRows = await prisma.$queryRawUnsafe(
+        `SELECT token_id FROM refresh_token
+         WHERE user_id = $1
+           AND is_revoked = FALSE
+           AND expired_at > NOW()
+           AND (device_id IS NULL OR device_id <> $2)
+         LIMIT 1`,
+        Number(user.user_id),
+        deviceId
+    );
+
+    if (!Array.isArray(otherActiveRows) || otherActiveRows.length === 0) {
+        return null;
+    }
+
+    await prisma.$executeRawUnsafe(
+        `UPDATE login_approval_request
+         SET status = 'EXPIRED', resolved_at = NOW()
+         WHERE user_id = $1 AND device_id = $2 AND status = 'PENDING'`,
+        Number(user.user_id),
+        deviceId
+    );
+
+    const requestToken = crypto.randomBytes(24).toString('hex');
+    const expiresAt = new Date(Date.now() + DEVICE_APPROVAL_EXPIRES_MS);
+    const deviceInfo = extractDeviceName(req).slice(0, 150);
+    const ipAddress = String(getClientIp(req) || '').slice(0, 50);
+
+    await prisma.$executeRawUnsafe(
+        `INSERT INTO login_approval_request
+         (request_token, user_id, device_id, device_info, ip_address, login_method, status, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, 'PENDING', $7)`,
+        requestToken,
+        Number(user.user_id),
+        deviceId,
+        deviceInfo,
+        ipAddress,
+        String(loginMethod || 'PASSWORD').slice(0, 30),
+        expiresAt
+    );
+
+    return {
+        status: 'approval_required',
+        requiresDeviceApproval: true,
+        requestToken,
+        expiresInSeconds: Math.floor(DEVICE_APPROVAL_EXPIRES_MS / 1000),
+        message: 'Tài khoản đang đăng nhập trên thiết bị khác. Vui lòng phê duyệt trên thiết bị đó.',
+    };
+};
 
 const isBcryptHash = (hash) => {
     const str = String(hash || '');
@@ -430,6 +504,22 @@ const login = async (req, res) => {
             });
         }
 
+        const approvalPending = await maybeCreateDeviceApprovalRequest({
+            user,
+            req,
+            loginMethod: 'PASSWORD',
+        });
+        if (approvalPending) {
+            await recordLoginHistory({
+                userId: user.user_id,
+                email: normalizedEmail,
+                req,
+                isSuccess: true,
+                failureReason: 'Chờ phê duyệt từ thiết bị khác',
+            });
+            return res.json(approvalPending);
+        }
+
         const anomaly = await detectLoginAnomaly({
             userId: user.user_id,
             ipAddress: getClientIp(req),
@@ -703,6 +793,22 @@ const socialGoogle = async (req, res) => {
             });
         }
 
+        const approvalPending = await maybeCreateDeviceApprovalRequest({
+            user,
+            req,
+            loginMethod: 'GOOGLE',
+        });
+        if (approvalPending) {
+            await recordLoginHistory({
+                userId: user.user_id,
+                email: user.email,
+                req,
+                isSuccess: true,
+                failureReason: 'Chờ phê duyệt từ thiết bị khác (Google)',
+            });
+            return res.json(approvalPending);
+        }
+
         const tokens = await issueTokenPair(user, req);
         const roles = await getUserRoles(user.user_id);
         return res.json({
@@ -795,6 +901,23 @@ const verifyLoginOtp = async (req, res) => {
     } else {
         await verifyOtpForUser(user.user_id, 'LOGIN_2FA', otp);
     }
+
+    const approvalPending = await maybeCreateDeviceApprovalRequest({
+        user,
+        req,
+        loginMethod: 'PASSWORD_2FA',
+    });
+    if (approvalPending) {
+        await recordLoginHistory({
+            userId: user.user_id,
+            email: normalizedEmail,
+            req,
+            isSuccess: true,
+            failureReason: 'Chờ phê duyệt từ thiết bị khác (sau 2FA)',
+        });
+        return res.json(approvalPending);
+    }
+
     const anomaly = await detectLoginAnomaly({
         userId: user.user_id,
         ipAddress: getClientIp(req),
@@ -1218,6 +1341,219 @@ const getSecurityAlerts = async (req, res) => {
     });
 };
 
+// GET /api/auth/login-approvals/:requestToken/status
+const getLoginApprovalStatus = async (req, res) => {
+    await ensureAuthSecurityReady();
+    const requestToken = String(req.params?.requestToken || '').trim();
+    if (!requestToken) {
+        throw new AppError('Thiếu mã yêu cầu phê duyệt.', 400);
+    }
+
+    const rows = await prisma.$queryRawUnsafe(
+        `SELECT request_id, user_id, device_id, device_info, ip_address, login_method, status, expires_at
+         FROM login_approval_request
+         WHERE request_token = $1
+         LIMIT 1`,
+        requestToken
+    );
+
+    const row = Array.isArray(rows) ? rows[0] : null;
+    if (!row) {
+        throw new AppError('Không tìm thấy yêu cầu phê duyệt.', 404);
+    }
+
+    const now = Date.now();
+    const expiresAtMs = new Date(row.expires_at).getTime();
+
+    if (row.status === 'PENDING') {
+        if (expiresAtMs <= now) {
+            await prisma.$executeRawUnsafe(
+                `UPDATE login_approval_request SET status = 'EXPIRED', resolved_at = NOW() WHERE request_id = $1`,
+                Number(row.request_id)
+            );
+            return res.json({
+                status: 'expired',
+                message: 'Yêu cầu phê duyệt đã hết hạn. Vui lòng đăng nhập lại.',
+            });
+        }
+        return res.json({
+            status: 'pending',
+            expiresInSeconds: Math.max(1, Math.ceil((expiresAtMs - now) / 1000)),
+        });
+    }
+
+    if (row.status === 'REJECTED') {
+        return res.json({
+            status: 'rejected',
+            message: 'Thiết bị đang đăng nhập đã từ chối yêu cầu đăng nhập này.',
+        });
+    }
+
+    if (row.status === 'EXPIRED' || row.status === 'CONSUMED') {
+        return res.json({
+            status: 'expired',
+            message: 'Yêu cầu phê duyệt đã hết hạn hoặc đã được sử dụng.',
+        });
+    }
+
+    if (row.status === 'APPROVED') {
+        if (expiresAtMs <= now) {
+            await prisma.$executeRawUnsafe(
+                `UPDATE login_approval_request SET status = 'EXPIRED', resolved_at = NOW() WHERE request_id = $1`,
+                Number(row.request_id)
+            );
+            return res.json({
+                status: 'expired',
+                message: 'Yêu cầu phê duyệt đã hết hạn. Vui lòng đăng nhập lại.',
+            });
+        }
+
+        const consumed = await prisma.$queryRawUnsafe(
+            `UPDATE login_approval_request
+             SET status = 'CONSUMED', resolved_at = COALESCE(resolved_at, NOW())
+             WHERE request_id = $1 AND status = 'APPROVED'
+             RETURNING request_id`,
+            Number(row.request_id)
+        );
+        if (!Array.isArray(consumed) || consumed.length === 0) {
+            return res.json({
+                status: 'expired',
+                message: 'Yêu cầu phê duyệt đã được sử dụng.',
+            });
+        }
+
+        const user = await prisma.app_user.findUnique({
+            where: { user_id: Number(row.user_id) },
+            select: {
+                user_id: true,
+                email: true,
+                full_name: true,
+                avatar_url: true,
+                status: true,
+                equipped_title: true,
+                deleted_at: true,
+            },
+        });
+        if (!user || user.deleted_at || user.status !== 'ACTIVE') {
+            throw new AppError('Tài khoản không tồn tại hoặc đã bị khóa.', 401);
+        }
+
+        const anomaly = await detectLoginAnomaly({
+            userId: user.user_id,
+            ipAddress: getClientIp(req),
+            deviceInfo: extractDeviceName(req),
+        });
+
+        await recordLoginHistory({
+            userId: user.user_id,
+            email: user.email,
+            req,
+            isSuccess: true,
+            failureReason: null,
+        });
+
+        const tokens = await issueTokenPair(user, req);
+        const roles = await getUserRoles(user.user_id);
+        return res.json({
+            status: 'approved',
+            user: sanitizeUser(user, roles),
+            ...(anomaly.isAnomalous ? { securityAlert: anomaly.alertMessage } : {}),
+            ...tokens,
+        });
+    }
+
+    return res.json({ status: 'pending' });
+};
+
+// GET /api/auth/login-approvals/pending
+const getPendingLoginApprovals = async (req, res) => {
+    await ensureAuthSecurityReady();
+    const userId = Number(req.authUser.user_id);
+    const currentDeviceId = String(req.headers?.['x-device-id'] || '').trim().slice(0, 120);
+
+    if (currentDeviceId && req.authUser?.sessionId) {
+        await prisma.$executeRawUnsafe(
+            `UPDATE refresh_token
+             SET device_id = $1
+             WHERE token_id = $2 AND user_id = $3 AND (device_id IS NULL OR device_id = '')`,
+            currentDeviceId,
+            Number(req.authUser.sessionId),
+            userId
+        ).catch(() => {});
+    }
+
+    const rows = await prisma.$queryRawUnsafe(
+        `SELECT request_token, device_id, device_info, ip_address, login_method, expires_at, created_at
+         FROM login_approval_request
+         WHERE user_id = $1
+           AND status = 'PENDING'
+           AND expires_at > NOW()
+           AND ($2 = '' OR device_id IS NULL OR device_id <> $2)
+         ORDER BY created_at DESC
+         LIMIT 5`,
+        userId,
+        currentDeviceId
+    );
+
+    const requests = (Array.isArray(rows) ? rows : []).map((row) => ({
+        requestToken: row.request_token,
+        deviceInfo: row.device_info || 'Thiết bị không xác định',
+        ipAddress: row.ip_address || '',
+        loginMethod: row.login_method || 'PASSWORD',
+        expiresAt: row.expires_at,
+        createdAt: row.created_at,
+    }));
+
+    return res.json({
+        status: 'success',
+        requests,
+    });
+};
+
+// POST /api/auth/login-approvals/:requestToken/respond
+const respondLoginApproval = async (req, res) => {
+    await ensureAuthSecurityReady();
+    const userId = Number(req.authUser.user_id);
+    const requestToken = String(req.params?.requestToken || '').trim();
+    const action = String(req.body?.action || '').trim().toUpperCase();
+
+    if (!requestToken) {
+        throw new AppError('Thiếu mã yêu cầu phê duyệt.', 400);
+    }
+    if (action !== 'APPROVE' && action !== 'REJECT') {
+        throw new AppError('Hành động không hợp lệ. Chỉ chấp nhận APPROVE hoặc REJECT.', 400);
+    }
+
+    const nextStatus = action === 'APPROVE' ? 'APPROVED' : 'REJECTED';
+    const updated = await prisma.$queryRawUnsafe(
+        `UPDATE login_approval_request
+         SET status = $1,
+             approved_by_token_id = $2,
+             resolved_at = NOW()
+         WHERE request_token = $3
+           AND user_id = $4
+           AND status = 'PENDING'
+           AND expires_at > NOW()
+         RETURNING request_id`,
+        nextStatus,
+        req.authUser?.sessionId ? Number(req.authUser.sessionId) : null,
+        requestToken,
+        userId
+    );
+
+    if (!Array.isArray(updated) || updated.length === 0) {
+        throw new AppError('Yêu cầu phê duyệt không tồn tại hoặc đã hết hạn.', 404);
+    }
+
+    return res.json({
+        status: 'success',
+        action,
+        message: action === 'APPROVE'
+            ? 'Đã cho phép thiết bị mới đăng nhập.'
+            : 'Đã từ chối yêu cầu đăng nhập từ thiết bị mới.',
+    });
+};
+
 module.exports = {
     register,
     login,
@@ -1233,6 +1569,9 @@ module.exports = {
     revokeSession,
     revokeOtherSessions,
     getSecurityAlerts,
+    getLoginApprovalStatus,
+    getPendingLoginApprovals,
+    respondLoginApproval,
     refresh,
     logout,
     socialGoogle,

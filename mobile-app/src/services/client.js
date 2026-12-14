@@ -45,11 +45,11 @@ const resolveExpoHost = () => {
 	return String(hostUri).split(':')[0];
 };
 
-const configBaseUrl = 'https://cute-kyson-unquickly.ngrok-free.dev';
+const configBaseUrl = 'https://nutrichef-0lpm.onrender.com';
 const resolvedExpoHost = resolveExpoHost();
-// In Expo Go, Metro's host is also reachable from the device and usually shares
-// the computer running the API. Allow an explicit URL for deployed builds.
-const expoHostBaseUrl = resolvedExpoHost ? `http://${resolvedExpoHost}:${API_PORT}` : '';
+// In Expo Go dev mode, Metro's host shares the computer running the API.
+// For production/EAS Update/EAS Build (__DEV__ === false), always use the deployed backend URL.
+const expoHostBaseUrl = __DEV__ && resolvedExpoHost ? `http://${resolvedExpoHost}:${API_PORT}` : '';
 export const API_BASE_URL = (process.env.EXPO_PUBLIC_API_BASE_URL || expoHostBaseUrl || configBaseUrl).replace(/\/$/, '');
 
 const ACCESS_TOKEN_KEY = 'auth.accessToken';

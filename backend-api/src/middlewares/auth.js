@@ -68,8 +68,9 @@ const saveRefreshToken = async (userId, refreshToken, req) => {
     const expiredAt = new Date(Date.now() + refreshTokenExpiresMs);
     const deviceInfo = extractDeviceName(req);
     const ipAddress = getClientIp(req);
+    const deviceId = String(req.headers?.['x-device-id'] || '').trim().slice(0, 120) || null;
 
-    return prisma.refresh_token.create({
+    const created = await prisma.refresh_token.create({
         data: {
             user_id: Number(userId),
             token: refreshToken,
@@ -80,6 +81,16 @@ const saveRefreshToken = async (userId, refreshToken, req) => {
         },
         select: { token_id: true },
     });
+
+    if (deviceId && created?.token_id) {
+        await prisma.$executeRawUnsafe(
+            `UPDATE refresh_token SET device_id = $1 WHERE token_id = $2`,
+            deviceId,
+            Number(created.token_id)
+        ).catch(() => {});
+    }
+
+    return created;
 };
 
 const issueTokenPair = async (user, req) => {

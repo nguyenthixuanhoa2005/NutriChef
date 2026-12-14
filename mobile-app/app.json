@@ -10,14 +10,18 @@
     "backgroundColor": "#fff7ed",
     "userInterfaceStyle": "light",
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "bundleIdentifier": "com.nutrichef.appgoiy"
     },
     "android": {
+      "package": "com.nutrichef.appgoiy",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#ffffff"
       },
       "permissions": [
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.SCHEDULE_EXACT_ALARM",
         "android.permission.POST_NOTIFICATIONS",
         "android.permission.SCHEDULE_EXACT_ALARM"
       ]
@@ -34,6 +38,9 @@
           "webClientId": "706730754599-vlkeh2iin93jbosk4s102strl19k95kr.apps.googleusercontent.com",
           "redirectUri": "https://auth.expo.io/@nguyenthixuanhoa/AppGoiY"
         }
+      },
+      "eas": {
+        "projectId": "8555fe11-358a-4844-b8c8-0ca72fffa77f"
       }
     },
     "plugins": [
@@ -48,6 +55,12 @@
       "expo-status-bar",
       "expo-web-browser",
       "expo-notifications"
-    ]
+    ],
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/8555fe11-358a-4844-b8c8-0ca72fffa77f"
+    }
   }
 }

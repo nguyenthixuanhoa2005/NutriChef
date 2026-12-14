@@ -1,5 +1,5 @@
 import React, { Component, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Animated, Platform, Pressable, processColor, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Animated, AppState, Platform, Pressable, processColor, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { requireOptionalNativeModule } from 'expo-modules-core';
@@ -26,9 +26,10 @@ import AchievementScreen from './src/screens/AchievementScreen';
 import MealPlanScreen from './src/screens/MealPlanScreen';
 import UserPreferenceModal from './src/components/UserPreferenceModal';
 import AccountSecurityModal from './src/components/AccountSecurityModal';
+import DeviceApprovalModal from './src/components/DeviceApprovalModal';
 import LoginScreen from './src/screens/LoginScreen';
 import RegisterScreen from './src/screens/RegisterScreen';
-import { bootstrapAuthSession, logout } from './src/services/authApi';
+import { bootstrapAuthSession, fetchPendingLoginApprovals, logout, respondLoginApproval } from './src/services/authApi';
 import { onAuthSessionExpired } from './src/services/client';
 import SwipeBackContainer from './src/components/SwipeBackContainer';
 
@@ -268,6 +269,77 @@ export default function App() {
       }
     } catch (_) {}
   }, []);
+
+  const [pendingApproval, setPendingApproval] = useState(null);
+  const [approvalSubmittingAction, setApprovalSubmittingAction] = useState('');
+  const approvalFetchInFlightRef = useRef(false);
+
+  const checkPendingApprovals = useCallback(async () => {
+    if (!currentUser || approvalFetchInFlightRef.current || approvalSubmittingAction) {
+      return;
+    }
+    approvalFetchInFlightRef.current = true;
+    try {
+      const res = await fetchPendingLoginApprovals();
+      const firstRequest = Array.isArray(res?.requests) && res.requests.length > 0 ? res.requests[0] : null;
+      setPendingApproval((prev) => {
+        if (!firstRequest) return null;
+        if (prev?.requestToken === firstRequest.requestToken) return prev;
+        return firstRequest;
+      });
+    } catch (_) {
+      // Ignore transient polling errors
+    } finally {
+      approvalFetchInFlightRef.current = false;
+    }
+  }, [currentUser, approvalSubmittingAction]);
+
+  useEffect(() => {
+    if (!currentUser) {
+      setPendingApproval(null);
+      return undefined;
+    }
+
+    checkPendingApprovals();
+    const timer = setInterval(() => {
+      if (AppState.currentState === 'active') {
+        checkPendingApprovals();
+      }
+    }, 4000);
+
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        checkPendingApprovals();
+      }
+    });
+
+    return () => {
+      clearInterval(timer);
+      sub?.remove?.();
+    };
+  }, [currentUser, checkPendingApprovals]);
+
+  const handleRespondDeviceApproval = useCallback(async (action) => {
+    if (!pendingApproval?.requestToken || approvalSubmittingAction) return;
+    try {
+      setApprovalSubmittingAction(action);
+      const res = await respondLoginApproval({
+        requestToken: pendingApproval.requestToken,
+        action,
+      });
+      setPendingApproval(null);
+      Alert.alert(
+        action === 'APPROVE' ? 'Đã phê duyệt' : 'Đã từ chối',
+        res?.message || (action === 'APPROVE' ? 'Thiết bị mới đã được phép đăng nhập.' : 'Đã từ chối thiết bị mới.')
+      );
+      checkPendingApprovals();
+    } catch (error) {
+      setPendingApproval(null);
+      Alert.alert('Thông báo', error?.message || 'Yêu cầu phê duyệt đã hết hạn hoặc không còn hiệu lực.');
+    } finally {
+      setApprovalSubmittingAction('');
+    }
+  }, [pendingApproval, approvalSubmittingAction, checkPendingApprovals]);
 
   const handleSuggestTabPress = useCallback(() => {
     if (isLimitReached) {
@@ -1014,6 +1086,14 @@ export default function App() {
           onClose={() => setSecurityModalOpen(false)}
           user={currentUser}
           onUserUpdated={(updated) => setCurrentUser(updated)}
+        />
+
+        <DeviceApprovalModal
+          visible={Boolean(currentUser && pendingApproval)}
+          request={pendingApproval}
+          submittingAction={approvalSubmittingAction}
+          onApprove={() => handleRespondDeviceApproval('APPROVE')}
+          onReject={() => handleRespondDeviceApproval('REJECT')}
         />
       </AppErrorBoundary>
     </SafeAreaProvider>

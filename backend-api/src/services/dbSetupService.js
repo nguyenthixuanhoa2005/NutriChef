@@ -261,6 +261,28 @@ const ensureAuthSecurityReady = async () => {
         )
     `);
 
+    await prisma.$executeRawUnsafe(`
+        ALTER TABLE refresh_token
+        ADD COLUMN IF NOT EXISTS device_id VARCHAR(120)
+    `);
+
+    await prisma.$executeRawUnsafe(`
+        CREATE TABLE IF NOT EXISTS login_approval_request (
+            request_id SERIAL PRIMARY KEY,
+            request_token VARCHAR(120) UNIQUE NOT NULL,
+            user_id INT NOT NULL REFERENCES app_user(user_id) ON DELETE CASCADE,
+            device_id VARCHAR(120),
+            device_info VARCHAR(150),
+            ip_address VARCHAR(50),
+            login_method VARCHAR(30) DEFAULT 'PASSWORD',
+            status VARCHAR(30) NOT NULL DEFAULT 'PENDING',
+            approved_by_token_id INT,
+            expires_at TIMESTAMP NOT NULL,
+            resolved_at TIMESTAMP,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    `);
+
     authSecurityReady = true;
 };
 

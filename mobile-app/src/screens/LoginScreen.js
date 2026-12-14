@@ -1,11 +1,12 @@
-import React, { useMemo, useState } from 'react';
-import { Alert, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Alert, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import * as WebBrowser from 'expo-web-browser';
 import * as AuthSession from 'expo-auth-session';
 import * as Google from 'expo-auth-session/providers/google';
 import Constants from 'expo-constants';
 import { Feather, FontAwesome } from '@expo/vector-icons';
 import {
+  checkLoginApprovalStatus,
   loginWithEmail,
   loginWithGoogle,
   fetchCurrentUser,
@@ -32,6 +33,10 @@ export default function LoginScreen({ onClose, onLoginSuccess, onNavigateRegiste
   const [otpModalVisible, setOtpModalVisible] = useState(false);
   const [otpCode, setOtpCode] = useState('');
   const [twoFactorMethod, setTwoFactorMethod] = useState('totp');
+  const [approvalModalVisible, setApprovalModalVisible] = useState(false);
+  const [approvalRequestToken, setApprovalRequestToken] = useState('');
+  const [approvalRemainingSeconds, setApprovalRemainingSeconds] = useState(180);
+  const approvalPollingRef = useRef(false);
   const [forgotModalVisible, setForgotModalVisible] = useState(false);
   const [forgotStep, setForgotStep] = useState(1);
   const [forgotEmail, setForgotEmail] = useState('');
@@ -123,6 +128,62 @@ export default function LoginScreen({ onClose, onLoginSuccess, onNavigateRegiste
     }
   };
 
+  const openDeviceApprovalWaiting = (response) => {
+    setApprovalRequestToken(String(response?.requestToken || ''));
+    setApprovalRemainingSeconds(Number(response?.expiresInSeconds || 180));
+    setApprovalModalVisible(true);
+  };
+
+  const closeDeviceApprovalWaiting = () => {
+    setApprovalModalVisible(false);
+    setApprovalRequestToken('');
+    approvalPollingRef.current = false;
+  };
+
+  useEffect(() => {
+    if (!approvalModalVisible || !approvalRequestToken) {
+      return undefined;
+    }
+
+    const countdownTimer = setInterval(() => {
+      setApprovalRemainingSeconds((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+
+    const pollTimer = setInterval(async () => {
+      if (approvalPollingRef.current) return;
+      approvalPollingRef.current = true;
+      try {
+        const res = await checkLoginApprovalStatus({
+          requestToken: approvalRequestToken,
+          rememberLogin,
+        });
+
+        if (res?.status === 'approved') {
+          closeDeviceApprovalWaiting();
+          await finishLoginWithUser(res?.user, res?.securityAlert);
+          return;
+        }
+
+        if (res?.status === 'rejected' || res?.status === 'expired') {
+          closeDeviceApprovalWaiting();
+          showNotice(res?.message || 'Yêu cầu phê duyệt đăng nhập không thành công.');
+        }
+      } catch (error) {
+        if (error?.status === 404) {
+          closeDeviceApprovalWaiting();
+          showNotice('Yêu cầu phê duyệt không tồn tại hoặc đã hết hạn.');
+        }
+      } finally {
+        approvalPollingRef.current = false;
+      }
+    }, 2500);
+
+    return () => {
+      clearInterval(countdownTimer);
+      clearInterval(pollTimer);
+    };
+  }, [approvalModalVisible, approvalRequestToken, rememberLogin]);
+
   const handleEmailLogin = async () => {
     if (!EMAIL_REGEX.test(email.trim())) {
       showNotice('Vui lòng nhập email hợp lệ.');
@@ -148,6 +209,11 @@ export default function LoginScreen({ onClose, onLoginSuccess, onNavigateRegiste
         return;
       }
 
+      if (response?.requiresDeviceApproval) {
+        openDeviceApprovalWaiting(response);
+        return;
+      }
+
       await finishLoginWithUser(response?.user, response?.securityAlert);
     } catch (error) {
       showNotice(getFriendlyErrorMessage(error, 'Email hoặc mật khẩu chưa đúng. Vui lòng thử lại.'));
@@ -170,6 +236,10 @@ export default function LoginScreen({ onClose, onLoginSuccess, onNavigateRegiste
         rememberLogin,
       });
       setOtpModalVisible(false);
+      if (response?.requiresDeviceApproval) {
+        openDeviceApprovalWaiting(response);
+        return;
+      }
       await finishLoginWithUser(response?.user, response?.securityAlert);
     } catch (error) {
       showNotice(getFriendlyErrorMessage(error, 'Mã OTP không đúng hoặc đã hết hạn.'));
@@ -288,24 +358,12 @@ export default function LoginScreen({ onClose, onLoginSuccess, onNavigateRegiste
         rememberLogin,
       });
 
-      let fullUser = response?.user || null;
-      if (fullUser) {
-        try {
-          const currentUser = await fetchCurrentUser();
-          if (currentUser) {
-            fullUser = currentUser;
-          }
-        } catch (e) {
-          console.log('Failed to fetch full user profile after Google login', e);
-        }
-      }
-
-      if (typeof onLoginSuccess === 'function') {
-        onLoginSuccess(fullUser);
+      if (response?.requiresDeviceApproval) {
+        openDeviceApprovalWaiting(response);
         return;
       }
 
-      Alert.alert('Đăng nhập Google thành công', `Xin chào ${fullUser?.fullName || fullUser?.email}`);
+      await finishLoginWithUser(response?.user, response?.securityAlert);
     } catch (error) {
       const backendErrorCode = error?.data?.code;
       if (backendErrorCode === 'SOCIAL_ACCOUNT_NOT_REGISTERED') {
@@ -535,6 +593,30 @@ export default function LoginScreen({ onClose, onLoginSuccess, onNavigateRegiste
           style={styles.otpConfirmBtn}
         />
       </AppModal>
+
+      <AppModal
+        visible={approvalModalVisible}
+        onClose={closeDeviceApprovalWaiting}
+        title="Chờ thiết bị khác phê duyệt"
+      >
+        <View style={styles.approvalWaitingWrap}>
+          <ActivityIndicator size="large" color={COLORS.primary} />
+          <Text style={styles.approvalWaitingText}>
+            Tài khoản này đang đăng nhập trên thiết bị khác. Vui lòng mở ứng dụng trên thiết bị đó và bấm{' '}
+            <Text style={styles.approvalBold}>Cho phép</Text>.
+          </Text>
+          <Text style={styles.approvalCountdown}>
+            Thời gian còn lại: {Math.floor(approvalRemainingSeconds / 60)}:
+            {String(approvalRemainingSeconds % 60).padStart(2, '0')}
+          </Text>
+          <AppButton
+            title="Hủy yêu cầu"
+            variant="outline"
+            onPress={closeDeviceApprovalWaiting}
+            fullWidth
+          />
+        </View>
+      </AppModal>
     </AuthLayout>
   );
 }
@@ -624,5 +706,27 @@ const styles = StyleSheet.create({
   },
   otpConfirmBtn: {
     marginTop: 6,
+  },
+  approvalWaitingWrap: {
+    alignItems: 'center',
+    gap: 14,
+    paddingVertical: 6,
+  },
+  approvalWaitingText: {
+    fontSize: 13.5,
+    lineHeight: 20,
+    color: COLORS.textSecondary,
+    textAlign: 'center',
+  },
+  approvalBold: {
+    fontFamily: THEME.fonts.bold,
+    fontWeight: '700',
+    color: COLORS.text,
+  },
+  approvalCountdown: {
+    fontSize: 14,
+    fontFamily: THEME.fonts.bold,
+    fontWeight: '700',
+    color: COLORS.primary,
   },
 });

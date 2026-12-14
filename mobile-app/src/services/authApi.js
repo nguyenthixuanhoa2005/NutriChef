@@ -180,6 +180,36 @@ export const loginWithGoogle = async ({ idToken, accessToken, rememberLogin = fa
 	return data;
 };
 
+export const checkLoginApprovalStatus = async ({ requestToken, rememberLogin = false }) => {
+	const data = await request(`/api/auth/login-approvals/${encodeURIComponent(requestToken)}/status`, {
+		method: 'GET',
+	});
+
+	if (data?.status === 'approved' && data?.accessToken) {
+		await setAuthTokens({
+			accessToken: data.accessToken,
+			refreshToken: data.refreshToken,
+			persist: rememberLogin,
+		});
+	}
+
+	return data;
+};
+
+export const fetchPendingLoginApprovals = async () => {
+	return authRequest('/api/auth/login-approvals/pending', {
+		method: 'GET',
+	});
+};
+
+export const respondLoginApproval = async ({ requestToken, action }) => {
+	return authRequest(`/api/auth/login-approvals/${encodeURIComponent(requestToken)}/respond`, {
+		method: 'POST',
+		headers: defaultHeaders,
+		body: JSON.stringify({ action }),
+	});
+};
+
 export const logout = async () => {
 	const { refreshToken } = await getAuthTokens();
 	try {

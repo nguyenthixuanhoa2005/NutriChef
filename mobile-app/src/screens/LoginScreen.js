@@ -37,6 +37,9 @@ export default function LoginScreen({ onClose, onLoginSuccess, onNavigateRegiste
   const [approvalRequestToken, setApprovalRequestToken] = useState('');
   const [approvalRemainingSeconds, setApprovalRemainingSeconds] = useState(180);
   const approvalPollingRef = useRef(false);
+  const loginSubmittingRef = useRef(false);
+  const loginCompletedRef = useRef(false);
+  const handledApprovalTokensRef = useRef(new Set());
   const [forgotModalVisible, setForgotModalVisible] = useState(false);
   const [forgotStep, setForgotStep] = useState(1);
   const [forgotEmail, setForgotEmail] = useState('');
@@ -100,6 +103,11 @@ export default function LoginScreen({ onClose, onLoginSuccess, onNavigateRegiste
   }, [email, password]);
 
   const finishLoginWithUser = async (initialUser, securityAlert = null) => {
+    if (loginCompletedRef.current) {
+      return;
+    }
+    loginCompletedRef.current = true;
+
     let fullUser = initialUser || null;
     if (fullUser) {
       try {
@@ -129,6 +137,7 @@ export default function LoginScreen({ onClose, onLoginSuccess, onNavigateRegiste
   };
 
   const openDeviceApprovalWaiting = (response) => {
+    approvalPollingRef.current = false;
     setApprovalRequestToken(String(response?.requestToken || ''));
     setApprovalRemainingSeconds(Number(response?.expiresInSeconds || 180));
     setApprovalModalVisible(true);
@@ -145,46 +154,75 @@ export default function LoginScreen({ onClose, onLoginSuccess, onNavigateRegiste
       return undefined;
     }
 
+    let cancelled = false;
+    const activeToken = approvalRequestToken;
+
     const countdownTimer = setInterval(() => {
       setApprovalRemainingSeconds((prev) => (prev > 0 ? prev - 1 : 0));
     }, 1000);
 
     const pollTimer = setInterval(async () => {
-      if (approvalPollingRef.current) return;
+      if (
+        cancelled ||
+        approvalPollingRef.current ||
+        loginCompletedRef.current ||
+        handledApprovalTokensRef.current.has(activeToken)
+      ) {
+        return;
+      }
       approvalPollingRef.current = true;
+      let resolved = false;
       try {
         const res = await checkLoginApprovalStatus({
-          requestToken: approvalRequestToken,
+          requestToken: activeToken,
           rememberLogin,
         });
 
+        if (cancelled || handledApprovalTokensRef.current.has(activeToken)) {
+          resolved = true;
+          return;
+        }
+
         if (res?.status === 'approved') {
-          closeDeviceApprovalWaiting();
+          resolved = true;
+          handledApprovalTokensRef.current.add(activeToken);
+          setApprovalModalVisible(false);
+          setApprovalRequestToken('');
           await finishLoginWithUser(res?.user, res?.securityAlert);
           return;
         }
 
         if (res?.status === 'rejected' || res?.status === 'expired') {
+          resolved = true;
+          handledApprovalTokensRef.current.add(activeToken);
           closeDeviceApprovalWaiting();
           showNotice(res?.message || 'Yêu cầu phê duyệt đăng nhập không thành công.');
         }
       } catch (error) {
-        if (error?.status === 404) {
+        if (error?.status === 404 && !cancelled) {
+          resolved = true;
+          handledApprovalTokensRef.current.add(activeToken);
           closeDeviceApprovalWaiting();
           showNotice('Yêu cầu phê duyệt không tồn tại hoặc đã hết hạn.');
         }
       } finally {
-        approvalPollingRef.current = false;
+        if (!resolved && !cancelled) {
+          approvalPollingRef.current = false;
+        }
       }
     }, 2500);
 
     return () => {
+      cancelled = true;
       clearInterval(countdownTimer);
       clearInterval(pollTimer);
     };
   }, [approvalModalVisible, approvalRequestToken, rememberLogin]);
 
   const handleEmailLogin = async () => {
+    if (loginSubmittingRef.current || loginCompletedRef.current) {
+      return;
+    }
     if (!EMAIL_REGEX.test(email.trim())) {
       showNotice('Vui lòng nhập email hợp lệ.');
       return;
@@ -194,6 +232,7 @@ export default function LoginScreen({ onClose, onLoginSuccess, onNavigateRegiste
       return;
     }
 
+    loginSubmittingRef.current = true;
     try {
       setLoadingType('email');
       const response = await loginWithEmail({
@@ -218,16 +257,21 @@ export default function LoginScreen({ onClose, onLoginSuccess, onNavigateRegiste
     } catch (error) {
       showNotice(getFriendlyErrorMessage(error, 'Email hoặc mật khẩu chưa đúng. Vui lòng thử lại.'));
     } finally {
+      loginSubmittingRef.current = false;
       setLoadingType('');
     }
   };
 
   const handleVerifyOtp = async () => {
+    if (loginSubmittingRef.current || loginCompletedRef.current) {
+      return;
+    }
     if (!/^\d{6}$/.test(otpCode.trim())) {
       showNotice('Vui lòng nhập đúng mã OTP 6 chữ số.');
       return;
     }
 
+    loginSubmittingRef.current = true;
     try {
       setLoadingType('otp');
       const response = await verifyLoginOtp({
@@ -244,6 +288,7 @@ export default function LoginScreen({ onClose, onLoginSuccess, onNavigateRegiste
     } catch (error) {
       showNotice(getFriendlyErrorMessage(error, 'Mã OTP không đúng hoặc đã hết hạn.'));
     } finally {
+      loginSubmittingRef.current = false;
       setLoadingType('');
     }
   };
@@ -309,6 +354,9 @@ export default function LoginScreen({ onClose, onLoginSuccess, onNavigateRegiste
   };
 
   const handleGoogleLogin = async () => {
+    if (loginSubmittingRef.current || loginCompletedRef.current) {
+      return;
+    }
     const hasPlatformClientId =
       Platform.OS === 'ios'
         ? Boolean(googleConfig.iosClientId)
@@ -333,6 +381,7 @@ export default function LoginScreen({ onClose, onLoginSuccess, onNavigateRegiste
       return;
     }
 
+    loginSubmittingRef.current = true;
     try {
       setLoadingType('google');
       const oauthResult = await promptGoogleLogin({ showInRecents: true });
@@ -373,6 +422,7 @@ export default function LoginScreen({ onClose, onLoginSuccess, onNavigateRegiste
 
       showNotice(getFriendlyErrorMessage(error, 'Không thể đăng nhập bằng Google lúc này. Vui lòng thử lại.'));
     } finally {
+      loginSubmittingRef.current = false;
       setLoadingType('');
     }
   };

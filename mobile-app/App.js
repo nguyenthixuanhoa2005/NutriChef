@@ -273,15 +273,36 @@ export default function App() {
   const [pendingApproval, setPendingApproval] = useState(null);
   const [approvalSubmittingAction, setApprovalSubmittingAction] = useState('');
   const approvalFetchInFlightRef = useRef(false);
+  const approvalSubmittingRef = useRef(false);
+  const approvalPollSeqRef = useRef(0);
+  const resolvedApprovalTokensRef = useRef(new Set());
+  const hasCurrentUserRef = useRef(Boolean(currentUser));
+  hasCurrentUserRef.current = Boolean(currentUser);
 
   const checkPendingApprovals = useCallback(async () => {
-    if (!currentUser || approvalFetchInFlightRef.current || approvalSubmittingAction) {
+    if (
+      !hasCurrentUserRef.current ||
+      approvalFetchInFlightRef.current ||
+      approvalSubmittingRef.current
+    ) {
       return;
     }
+    const pollSeq = approvalPollSeqRef.current;
     approvalFetchInFlightRef.current = true;
     try {
       const res = await fetchPendingLoginApprovals();
-      const firstRequest = Array.isArray(res?.requests) && res.requests.length > 0 ? res.requests[0] : null;
+      if (
+        !hasCurrentUserRef.current ||
+        approvalSubmittingRef.current ||
+        pollSeq !== approvalPollSeqRef.current
+      ) {
+        return;
+      }
+      const nextRequests = Array.isArray(res?.requests) ? res.requests : [];
+      const firstRequest =
+        nextRequests.find(
+          (item) => item?.requestToken && !resolvedApprovalTokensRef.current.has(item.requestToken)
+        ) || null;
       setPendingApproval((prev) => {
         if (!firstRequest) return null;
         if (prev?.requestToken === firstRequest.requestToken) return prev;
@@ -292,10 +313,13 @@ export default function App() {
     } finally {
       approvalFetchInFlightRef.current = false;
     }
-  }, [currentUser, approvalSubmittingAction]);
+  }, []);
 
   useEffect(() => {
     if (!currentUser) {
+      approvalPollSeqRef.current += 1;
+      approvalSubmittingRef.current = false;
+      resolvedApprovalTokensRef.current.clear();
       setPendingApproval(null);
       return undefined;
     }
@@ -320,26 +344,37 @@ export default function App() {
   }, [currentUser, checkPendingApprovals]);
 
   const handleRespondDeviceApproval = useCallback(async (action) => {
-    if (!pendingApproval?.requestToken || approvalSubmittingAction) return;
+    const targetToken = pendingApproval?.requestToken;
+    if (!targetToken || approvalSubmittingRef.current) return;
+
+    approvalSubmittingRef.current = true;
+    approvalPollSeqRef.current += 1;
+    setApprovalSubmittingAction(action);
+
     try {
-      setApprovalSubmittingAction(action);
       const res = await respondLoginApproval({
-        requestToken: pendingApproval.requestToken,
+        requestToken: targetToken,
         action,
       });
+      resolvedApprovalTokensRef.current.add(targetToken);
+      approvalPollSeqRef.current += 1;
       setPendingApproval(null);
       Alert.alert(
         action === 'APPROVE' ? 'Đã phê duyệt' : 'Đã từ chối',
         res?.message || (action === 'APPROVE' ? 'Thiết bị mới đã được phép đăng nhập.' : 'Đã từ chối thiết bị mới.')
       );
-      checkPendingApprovals();
     } catch (error) {
+      if (error?.status === 404 || error?.status === 400) {
+        resolvedApprovalTokensRef.current.add(targetToken);
+      }
+      approvalPollSeqRef.current += 1;
       setPendingApproval(null);
       Alert.alert('Thông báo', error?.message || 'Yêu cầu phê duyệt đã hết hạn hoặc không còn hiệu lực.');
     } finally {
+      approvalSubmittingRef.current = false;
       setApprovalSubmittingAction('');
     }
-  }, [pendingApproval, approvalSubmittingAction, checkPendingApprovals]);
+  }, [pendingApproval]);
 
   const handleSuggestTabPress = useCallback(() => {
     if (isLimitReached) {

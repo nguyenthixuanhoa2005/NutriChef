@@ -66,6 +66,38 @@ const maybeCreateDeviceApprovalRequest = async ({ user, req, loginMethod = 'PASS
         return null;
     }
 
+    const normalizedMethod = String(loginMethod || 'PASSWORD').slice(0, 30);
+
+    const existingPendingRows = await prisma.$queryRawUnsafe(
+        `SELECT request_token, expires_at
+         FROM login_approval_request
+         WHERE user_id = $1
+           AND device_id = $2
+           AND login_method = $3
+           AND status = 'PENDING'
+           AND expires_at > NOW() + INTERVAL '60 seconds'
+         ORDER BY created_at DESC
+         LIMIT 1`,
+        Number(user.user_id),
+        deviceId,
+        normalizedMethod
+    );
+
+    const existingPending = Array.isArray(existingPendingRows) ? existingPendingRows[0] : null;
+    if (existingPending?.request_token) {
+        const remainingSec = Math.max(
+            1,
+            Math.floor((new Date(existingPending.expires_at).getTime() - Date.now()) / 1000)
+        );
+        return {
+            status: 'approval_required',
+            requiresDeviceApproval: true,
+            requestToken: String(existingPending.request_token),
+            expiresInSeconds: remainingSec,
+            message: 'Tài khoản đang đăng nhập trên thiết bị khác. Vui lòng phê duyệt trên thiết bị đó.',
+        };
+    }
+
     await prisma.$executeRawUnsafe(
         `UPDATE login_approval_request
          SET status = 'EXPIRED', resolved_at = NOW()
@@ -88,9 +120,22 @@ const maybeCreateDeviceApprovalRequest = async ({ user, req, loginMethod = 'PASS
         deviceId,
         deviceInfo,
         ipAddress,
-        String(loginMethod || 'PASSWORD').slice(0, 30),
+        normalizedMethod,
         expiresAt
     );
+
+    // Ensure at most one PENDING approval request remains for (user_id, device_id) under concurrent logins.
+    await prisma.$executeRawUnsafe(
+        `UPDATE login_approval_request
+         SET status = 'EXPIRED', resolved_at = NOW()
+         WHERE user_id = $1
+           AND device_id = $2
+           AND status = 'PENDING'
+           AND request_token <> $3`,
+        Number(user.user_id),
+        deviceId,
+        requestToken
+    ).catch(() => {});
 
     return {
         status: 'approval_required',
@@ -1614,14 +1659,23 @@ const getPendingLoginApprovals = async (req, res) => {
         currentDeviceId
     );
 
-    const requests = (Array.isArray(rows) ? rows : []).map((row) => ({
-        requestToken: row.request_token,
-        deviceInfo: row.device_info || 'Thiết bị không xác định',
-        ipAddress: row.ip_address || '',
-        loginMethod: row.login_method || 'PASSWORD',
-        expiresAt: row.expires_at,
-        createdAt: row.created_at,
-    }));
+    const seenDevices = new Set();
+    const requests = [];
+    for (const row of Array.isArray(rows) ? rows : []) {
+        const key = row.device_id ? String(row.device_id) : `tok:${row.request_token}`;
+        if (seenDevices.has(key)) {
+            continue;
+        }
+        seenDevices.add(key);
+        requests.push({
+            requestToken: row.request_token,
+            deviceInfo: row.device_info || 'Thiết bị không xác định',
+            ipAddress: row.ip_address || '',
+            loginMethod: row.login_method || 'PASSWORD',
+            expiresAt: row.expires_at,
+            createdAt: row.created_at,
+        });
+    }
 
     return res.json({
         status: 'success',

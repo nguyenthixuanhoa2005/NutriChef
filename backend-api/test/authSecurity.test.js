@@ -703,4 +703,96 @@ describe('Auth security & password policy', () => {
             17
         );
     });
+
+    test('login reuses fresh PENDING device approval request instead of creating duplicate', async () => {
+        prisma.app_user.findFirst.mockResolvedValue({
+            user_id: 21,
+            email: 'dup-approval@test.com',
+            password_hash: 'secret',
+            full_name: 'Dup User',
+            status: 'ACTIVE',
+            failed_login_attempts: 0,
+            two_factor_enabled: false,
+            deleted_at: null,
+        });
+        prisma.$queryRawUnsafe
+            .mockResolvedValueOnce([]) // sameDeviceRows -> none
+            .mockResolvedValueOnce([{ token_id: 401 }]) // otherActiveRows -> active on other device
+            .mockResolvedValueOnce([
+                {
+                    request_token: 'existing-pending-token',
+                    expires_at: new Date(Date.now() + 150 * 1000),
+                },
+            ]);
+
+        const res = createRes();
+        await authController.login(
+            {
+                body: { email: 'dup-approval@test.com', password: 'secret' },
+                headers: { 'x-device-id': 'new-device-2', 'x-device-name': 'IOS (iPhone)' },
+                ip: '127.0.0.1',
+            },
+            res
+        );
+
+        expect(res.statusCode).toBe(200);
+        expect(res.body.requiresDeviceApproval).toBe(true);
+        expect(res.body.requestToken).toBe('existing-pending-token');
+        expect(prisma.$executeRawUnsafe).not.toHaveBeenCalledWith(
+            expect.stringContaining('INSERT INTO login_approval_request'),
+            expect.anything(),
+            expect.anything(),
+            expect.anything(),
+            expect.anything(),
+            expect.anything(),
+            expect.anything(),
+            expect.anything()
+        );
+    });
+
+    test('getPendingLoginApprovals deduplicates multiple pending rows from same device_id', async () => {
+        prisma.$queryRawUnsafe.mockResolvedValue([
+            {
+                request_token: 'tok-newest',
+                device_id: 'dev-b',
+                device_info: 'ANDROID (Pixel)',
+                ip_address: '192.168.1.20',
+                login_method: 'PASSWORD',
+                expires_at: new Date(Date.now() + 120000),
+                created_at: new Date('2026-12-14T15:00:10.000Z'),
+            },
+            {
+                request_token: 'tok-older',
+                device_id: 'dev-b',
+                device_info: 'ANDROID (Pixel)',
+                ip_address: '192.168.1.20',
+                login_method: 'PASSWORD',
+                expires_at: new Date(Date.now() + 110000),
+                created_at: new Date('2026-12-14T15:00:00.000Z'),
+            },
+            {
+                request_token: 'tok-other-dev',
+                device_id: 'dev-c',
+                device_info: 'IOS (iPad)',
+                ip_address: '192.168.1.21',
+                login_method: 'GOOGLE',
+                expires_at: new Date(Date.now() + 120000),
+                created_at: new Date('2026-12-14T15:00:05.000Z'),
+            },
+        ]);
+
+        const res = createRes();
+        await authController.getPendingLoginApprovals(
+            {
+                authUser: { user_id: 21 },
+                authSessionId: 401,
+                headers: { 'x-device-id': 'dev-a' },
+            },
+            res
+        );
+
+        expect(res.statusCode).toBe(200);
+        expect(res.body.requests).toHaveLength(2);
+        expect(res.body.requests.map((r) => r.requestToken)).toEqual(['tok-newest', 'tok-other-dev']);
+    });
 });

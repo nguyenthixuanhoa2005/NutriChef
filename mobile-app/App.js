@@ -1070,6 +1070,7 @@ export default function App() {
                   user={currentUser}
                   usageCount={usageCount}
                   onBack={handleBackFromRecipeDetail}
+                  onOpenRecipeDetail={handleOpenRecipeDetail}
                   onCookingModeChange={setRecipeCookingModeOpen}
                   onMealPlanCooked={() => setMealPlanRefreshKey((k) => k + 1)}
                   onLoginPress={() => navigateTo('login')}

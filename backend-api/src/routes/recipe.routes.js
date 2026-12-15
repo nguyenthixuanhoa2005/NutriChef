@@ -9,7 +9,13 @@ const {
     recommendRecipesByIngredientIds,
 } = require('../services/recipeRecommendService');
 const {
+    recommendCollaborativeRecipesForUser,
+    getAlsoLikedRecipesForRecipe,
+} = require('../services/collaborativeRecommendService');
+const {
     createRecipeRecommendHandler,
+    createCollaborativeRecommendHandler,
+    createAlsoLikedRecipesHandler,
 } = require('../controllers/recipeRecommendController');
 const {
     getTrending,
@@ -30,9 +36,11 @@ const { prisma } = require('../config/db');
 // Public
 router.get('/trending', getTrending);
 router.get('/favorites', authenticateAccessToken, getFavorites);
-// NOTE: /submissions/me and /video-embed/:videoId must be before /:id to avoid route collision
+router.get('/collaborative', authenticateAccessToken, createCollaborativeRecommendHandler(prisma, recommendCollaborativeRecipesForUser));
+// NOTE: /collaborative, /submissions/me and /video-embed/:videoId must be before /:id to avoid route collision
 router.get('/submissions/me', authenticateAccessToken, getMySubmissions);
 router.get('/video-embed/:videoId', renderYouTubeEmbedPage);
+router.get('/:id/also-liked', optionalAuthenticateAccessToken, createAlsoLikedRecipesHandler(prisma, getAlsoLikedRecipesForRecipe));
 router.get('/:id', getDetail);
 router.get('/:id/ratings', getRatings);
 router.get('/:id/favorite-status', authenticateAccessToken, getFavoriteStatus);

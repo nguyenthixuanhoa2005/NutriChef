@@ -1,7 +1,12 @@
 // src/services/recipeRecommendService.js
-// Recommendation system: ingredient matching + personalization từ user_preference + rating boost
+// Recommendation system: ingredient matching + personalization từ user_preference + rating boost + collaborative filtering
 
 const { normalizePrismaResult } = require('../config/db');
+const {
+    splitCsv,
+    filterRecipesByPreference,
+    computeCollaborativeScoresForUser,
+} = require('./collaborativeRecommendService');
 
 const normalizeIngredientIds = (ingredientIds) => {
     if (!Array.isArray(ingredientIds) || ingredientIds.length === 0) return null;
@@ -12,17 +17,14 @@ const normalizeIngredientIds = (ingredientIds) => {
     return [...new Set(normalized)];
 };
 
-// Tách chuỗi CSV thành mảng lowercase đã trim
-const splitCsv = (str) =>
-    String(str || '')
-        .split(',')
-        .map((s) => s.trim().toLowerCase())
-        .filter(Boolean);
-
-const VEGETARIAN_EXCLUDES = ['thịt', 'bò', 'heo', 'lợn', 'gà', 'vịt', 'cá', 'tôm', 'cua', 'mực', 'hải sản', 'sườn', 'ba chỉ', 'xúc xích', 'giò'];
-
 // Tính score tổng hợp cho mỗi recipe sau khi có match_count và match_ratio
-const computeScore = (recipe, preference, preferredDishTypes = new Set(), favoriteIds = new Set()) => {
+const computeScore = (
+    recipe,
+    preference,
+    preferredDishTypes = new Set(),
+    favoriteIds = new Set(),
+    collabScoreMap = new Map()
+) => {
     const matchCount  = Number(recipe.match_count)  || 0;
     const matchRatio  = Number(recipe.match_ratio)  || 0;
     const avgRating   = Number(recipe.avg_rating)   || 0;
@@ -39,6 +41,12 @@ const computeScore = (recipe, preference, preferredDishTypes = new Set(), favori
     const dishTypeKey = String(recipe.dish_type || '').trim().toLowerCase();
     if (dishTypeKey && preferredDishTypes.has(dishTypeKey)) {
         score += 0.05;
+    }
+
+    // Collaborative Filtering boost: cộng thêm điểm nếu nhiều người cùng gu thích món này
+    const collabMeta = collabScoreMap.get(Number(recipe.recipe_id));
+    if (collabMeta && collabMeta.score > 0) {
+        score += Math.min(collabMeta.score / 3, 1) * 0.12;
     }
 
     if (!preference) return score;
@@ -61,14 +69,17 @@ const recommendRecipesByIngredientIds = async (prismaClient, ingredientIds, user
         throw error;
     }
 
-    // 1. Lấy preference và lịch sử yêu thích nếu có userId
+    // 1. Lấy preference, lịch sử yêu thích và điểm Collaborative Filtering nếu có userId
     let preference = null;
     const favoriteIds = new Set();
     const preferredDishTypes = new Set();
+    let collabScoreMap = new Map();
     if (userId) {
-        preference = await prismaClient.user_preference.findUnique({
-            where: { user_id: Number(userId) },
-        });
+        if (prismaClient.user_preference?.findUnique) {
+            preference = await prismaClient.user_preference.findUnique({
+                where: { user_id: Number(userId) },
+            });
+        }
         if (prismaClient.favorite_recipe?.findMany) {
             const favs = await prismaClient.favorite_recipe.findMany({
                 where: { user_id: Number(userId) },
@@ -101,11 +112,22 @@ const recommendRecipesByIngredientIds = async (prismaClient, ingredientIds, user
                 if (dt) preferredDishTypes.add(dt);
             });
         }
+
+        try {
+            const collabResult = await computeCollaborativeScoresForUser(
+                prismaClient,
+                Number(userId),
+                { includeInteracted: false }
+            );
+            collabScoreMap = collabResult.candidateScores;
+        } catch {
+            collabScoreMap = new Map();
+        }
     }
 
     // 2. Lấy danh sách recipe_id user đã thấy gần đây (tránh lặp)
     let seenRecipeIds = new Set();
-    if (userId) {
+    if (userId && prismaClient.recommendation_log?.findMany) {
         const recentLogs = await prismaClient.recommendation_log.findMany({
             where: { user_id: Number(userId) },
             orderBy: { created_at: 'desc' },
@@ -171,27 +193,7 @@ const recommendRecipesByIngredientIds = async (prismaClient, ingredientIds, user
     let results = normalizePrismaResult(rows);
 
     // 4. Filter cứng: loại nguyên liệu dị ứng / không thích / chế độ ăn chay
-    if (preference) {
-        const dietLower = String(preference.diet_type || '').toLowerCase();
-        const isVegetarian = dietLower.includes('chay') || dietLower.includes('vegetarian') || dietLower.includes('vegan');
-        const blocked = [
-            ...splitCsv(preference.allergy),
-            ...splitCsv(preference.dislike_ingredient),
-            ...(isVegetarian ? VEGETARIAN_EXCLUDES : []),
-        ];
-
-        if (blocked.length > 0) {
-            results = results.filter((recipe) => {
-                const ings = Array.isArray(recipe.ingredients_json)
-                    ? recipe.ingredients_json
-                    : [];
-                return !ings.some((ing) => {
-                    const ingName = String(ing?.name || '').toLowerCase();
-                    return blocked.some((b) => ingName.includes(b));
-                });
-            });
-        }
-    }
+    results = filterRecipesByPreference(results, preference);
 
     // 5. Loại công thức user đã thấy gần đây (nếu còn đủ kết quả)
     const filtered = seenRecipeIds.size > 0
@@ -202,7 +204,13 @@ const recommendRecipesByIngredientIds = async (prismaClient, ingredientIds, user
 
     // 6. Tính score và sắp xếp
     finalPool.forEach((recipe) => {
-        recipe._score = computeScore(recipe, preference, preferredDishTypes, favoriteIds);
+        recipe._score = computeScore(
+            recipe,
+            preference,
+            preferredDishTypes,
+            favoriteIds,
+            collabScoreMap
+        );
     });
     finalPool.sort((a, b) => b._score - a._score);
 
@@ -211,12 +219,19 @@ const recommendRecipesByIngredientIds = async (prismaClient, ingredientIds, user
         const { _score, ...rest } = recipe;
         const ratio = Number(rest.match_ratio) || 0;
         const matchPct = Math.round(ratio * 100);
-        return {
+        const collabMeta = collabScoreMap.get(Number(rest.recipe_id));
+        const baseItem = {
             ...rest,
             match_percent: matchPct,
             is_perfect_match: ratio >= 1,
-            is_personalized: Boolean(preference),
+            is_personalized: Boolean(preference || collabScoreMap.size > 0),
         };
+        if (collabMeta && collabMeta.score > 0) {
+            baseItem.collab_score = collabMeta.score;
+            baseItem.similar_users_count = collabMeta.similarUsersCount;
+            baseItem.recommend_reason = `${collabMeta.similarUsersCount} người có gu giống bạn cũng thích`;
+        }
+        return baseItem;
     });
 
     return top20;

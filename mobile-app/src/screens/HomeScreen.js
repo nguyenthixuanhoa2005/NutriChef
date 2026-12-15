@@ -100,6 +100,7 @@ const mapRecipeRow = (row, isGuest, favoriteIds) => {
     difficulty: row.difficulty,
     difficultyLabel: getDifficultyLabel(row.difficulty),
     totalCalories: Math.round(Number(row.total_calories) || 0),
+    recommendReason: row.recommend_reason || '',
   };
 };
 
@@ -381,6 +382,7 @@ export default function HomeScreen({
   const [dishScanResult, setDishScanResult] = useState(null);
   const [selectedDishFilter, setSelectedDishFilter] = useState('ALL');
   const [spotlightRecipes, setSpotlightRecipes] = useState([]);
+  const [collabRecipes, setCollabRecipes] = useState([]);
   const [spotlightIndex, setSpotlightIndex] = useState(0);
   const spotlightListRef = useRef(null);
   const { setPagerSwipeLocked } = useUnifiedChrome();
@@ -470,9 +472,12 @@ export default function HomeScreen({
           params.set('search', debouncedSearch);
         }
 
-        const [favIds, rawResponse] = await Promise.all([
+        const [favIds, rawResponse, collabResponse] = await Promise.all([
           pageToLoad === 1 ? loadFavoriteIds() : Promise.resolve(favoriteIdsRef.current),
           request(`/api/recipes/trending?${params.toString()}`),
+          !isGuest && pageToLoad === 1 && !debouncedSearch && selectedDishFilter === 'ALL'
+            ? authRequest('/api/recipes/collaborative?limit=8').catch(() => null)
+            : Promise.resolve(null),
         ]);
 
         if (seq !== requestSeqRef.current || !mountedRef.current) {
@@ -496,6 +501,15 @@ export default function HomeScreen({
 
         const rows = Array.isArray(data?.recipes) ? data.recipes : [];
         let mapped = rows.map((row) => mapRecipeRow(row, isGuest, favIds));
+
+        if (pageToLoad === 1) {
+          if (isGuest || debouncedSearch || selectedDishFilter !== 'ALL') {
+            setCollabRecipes([]);
+          } else if (collabResponse) {
+            const collabRows = Array.isArray(collabResponse?.recipes) ? collabResponse.recipes : [];
+            setCollabRecipes(collabRows.map((row) => mapRecipeRow(row, isGuest, favIds)));
+          }
+        }
 
         if (!hasServerPagination) {
           if (selectedDishFilter === 'QUICK') {
@@ -594,6 +608,9 @@ export default function HomeScreen({
         return;
       }
       setSpotlightRecipes((prev) =>
+        prev.map((item) => ({ ...item, isFavorite: nextFavIds.has(item.id) }))
+      );
+      setCollabRecipes((prev) =>
         prev.map((item) => ({ ...item, isFavorite: nextFavIds.has(item.id) }))
       );
       setGridRecipes((prev) =>
@@ -841,7 +858,8 @@ export default function HomeScreen({
       if (!recipeId || isGuest) return;
       const target =
         gridRecipes.find((item) => item.id === recipeId) ||
-        spotlightRecipes.find((item) => item.id === recipeId);
+        spotlightRecipes.find((item) => item.id === recipeId) ||
+        collabRecipes.find((item) => item.id === recipeId);
       if (!target) return;
 
       try {
@@ -871,6 +889,7 @@ export default function HomeScreen({
 
         setGridRecipes(applyUpdate);
         setSpotlightRecipes(applyUpdate);
+        setCollabRecipes(applyUpdate);
       } catch (error) {
         Alert.alert(
           'Thông báo',
@@ -1313,6 +1332,57 @@ export default function HomeScreen({
                       ))}
                     </View>
                   ) : null}
+                </View>
+              ) : null}
+
+              {!loadingInitial && !isGuest && !debouncedSearch && selectedDishFilter === 'ALL' && collabRecipes.length > 0 ? (
+                <View style={styles.collabSection}>
+                  <View style={styles.spotlightHeaderRow}>
+                    <View style={styles.spotlightTitleRow}>
+                      <MaterialCommunityIcons name="account-group-outline" size={18} color={COLORS.primary} />
+                      <Text style={styles.spotlightHeaderTitle}>Gu giống bạn cũng thích</Text>
+                    </View>
+                  </View>
+
+                  <FlatList
+                    data={collabRecipes}
+                    keyExtractor={(item) => `collab-${item.id}`}
+                    horizontal
+                    nestedScrollEnabled
+                    showsHorizontalScrollIndicator={false}
+                    onTouchStart={() => setPagerSwipeLocked?.(true)}
+                    onTouchEnd={() => setPagerSwipeLocked?.(false)}
+                    onTouchCancel={() => setPagerSwipeLocked?.(false)}
+                    onScrollBeginDrag={() => setPagerSwipeLocked?.(true)}
+                    onScrollEndDrag={() => setPagerSwipeLocked?.(false)}
+                    onMomentumScrollEnd={() => setPagerSwipeLocked?.(false)}
+                    contentContainerStyle={styles.spotlightCarouselContent}
+                    ItemSeparatorComponent={() => <View style={styles.collabGap} />}
+                    renderItem={({ item }) => (
+                      <Pressable
+                        style={({ pressed }) => [styles.collabCard, pressed && styles.cardPressed]}
+                        onPress={() => onOpenRecipeDetail?.(item.id)}
+                      >
+                        <Image source={{ uri: item.image }} style={styles.collabImage} />
+                        <View style={styles.collabBody}>
+                          <Text style={styles.collabTitle} numberOfLines={2}>
+                            {item.title}
+                          </Text>
+                          {item.recommendReason ? (
+                            <Text style={styles.collabReason} numberOfLines={2}>
+                              {item.recommendReason}
+                            </Text>
+                          ) : null}
+                          <View style={styles.collabMetaRow}>
+                            <MaterialCommunityIcons name="star" size={12} color={COLORS.warningBright} />
+                            <Text style={styles.collabMetaText}>{item.rating}</Text>
+                            <Text style={styles.collabMetaDot}>·</Text>
+                            <Text style={styles.collabMetaText}>{item.shortTimeLabel}</Text>
+                          </View>
+                        </View>
+                      </Pressable>
+                    )}
+                  />
                 </View>
               ) : null}
 
@@ -2213,5 +2283,56 @@ const styles = StyleSheet.create({
     color: COLORS.white,
     fontSize: 12.5,
     fontWeight: '800',
+  },
+  collabSection: {
+    marginBottom: 18,
+  },
+  collabGap: {
+    width: 10,
+  },
+  collabCard: {
+    width: 176,
+    backgroundColor: COLORS.surface,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    overflow: 'hidden',
+    ...THEME.shadow.card,
+  },
+  collabImage: {
+    width: '100%',
+    height: 104,
+    backgroundColor: COLORS.surfaceMuted,
+  },
+  collabBody: {
+    padding: 10,
+    gap: 4,
+  },
+  collabTitle: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: COLORS.textHeading,
+    lineHeight: 18,
+  },
+  collabReason: {
+    fontSize: 11.5,
+    color: COLORS.primaryDark || COLORS.primary,
+    fontWeight: '600',
+    lineHeight: 15,
+  },
+  collabMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginTop: 2,
+  },
+  collabMetaText: {
+    fontSize: 11.5,
+    color: COLORS.textMuted,
+    fontWeight: '600',
+  },
+  collabMetaDot: {
+    fontSize: 11.5,
+    color: COLORS.textPlaceholder,
   },
 });

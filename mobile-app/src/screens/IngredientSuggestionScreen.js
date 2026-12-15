@@ -1232,6 +1232,14 @@ export default function IngredientSuggestionScreen({
                   <Text style={styles.ratingBadgeText}>{Number(currentRecipe.avg_rating).toFixed(1)}</Text>
                 </View>
               ) : null}
+              {currentRecipe.recommend_reason ? (
+                <View style={styles.collabBadge}>
+                  <Ionicons name="people-outline" size={11} color={COLORS.brandAccent} />
+                  <Text style={styles.collabBadgeText} numberOfLines={1}>
+                    {currentRecipe.recommend_reason}
+                  </Text>
+                </View>
+              ) : null}
             </View>
           </Pressable>
           <Pressable 
@@ -2053,5 +2061,21 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
     color: COLORS.text,
+  },
+  collabBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+    backgroundColor: COLORS.primarySoft || COLORS.surfaceAlt,
+    borderWidth: 1,
+    borderColor: COLORS.primaryBorder || COLORS.border,
+  },
+  collabBadgeText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: COLORS.brandAccent,
   },
 });

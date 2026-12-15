@@ -145,6 +145,7 @@ export default function RecipeDetailScreen({
   user,
   usageCount,
   onBack,
+  onOpenRecipeDetail,
   onCookingModeChange,
   onMealPlanCooked,
   onLoginPress,
@@ -167,6 +168,7 @@ export default function RecipeDetailScreen({
   const [submittingFavorite, setSubmittingFavorite] = useState(false);
 
   const [ratings, setRatings] = useState(() => cachedEntry?.ratings || []);
+  const [alsoLikedRecipes, setAlsoLikedRecipes] = useState([]);
   const [userScore, setUserScore] = useState(5);
   const [userComment, setUserComment] = useState('');
   const [submittingRating, setSubmittingRating] = useState(false);
@@ -359,6 +361,7 @@ export default function RecipeDetailScreen({
         setLoading(true);
       }
       setActiveAnchorTab('overview');
+      setAlsoLikedRecipes([]);
       hasAutoStartedRef.current = false;
       const data = await request(`/api/recipes/${recipeId}`);
       if (!mountedRef.current) return;
@@ -382,6 +385,22 @@ export default function RecipeDetailScreen({
       if (!mountedRef.current) return;
       const nextRatings = ratingsData?.ratings || [];
       setRatings(nextRatings);
+
+      // Item-based CF: "Người thích món này cũng thích"
+      try {
+        const alsoLikedData = isGuest
+          ? await request(`/api/recipes/${recipeId}/also-liked?limit=8`)
+          : await authRequest(`/api/recipes/${recipeId}/also-liked?limit=8`).catch(() =>
+              request(`/api/recipes/${recipeId}/also-liked?limit=8`)
+            );
+        if (mountedRef.current) {
+          setAlsoLikedRecipes(Array.isArray(alsoLikedData?.recipes) ? alsoLikedData.recipes : []);
+        }
+      } catch {
+        if (mountedRef.current) {
+          setAlsoLikedRecipes([]);
+        }
+      }
 
       if (nextRecipe) {
         setBoundedCache(recipeDetailCache, cacheKey, {
@@ -1659,6 +1678,46 @@ export default function RecipeDetailScreen({
                   })
                 )}
               </View>
+
+              {alsoLikedRecipes.length > 0 ? (
+                <View style={styles.alsoLikedSection}>
+                  <View style={styles.alsoLikedHeader}>
+                    <MaterialCommunityIcons name="heart-multiple-outline" size={18} color={COLORS.primary} />
+                    <Text style={styles.alsoLikedTitle}>Người thích món này cũng thích</Text>
+                  </View>
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={styles.alsoLikedList}
+                  >
+                    {alsoLikedRecipes.map((item) => (
+                      <Pressable
+                        key={`also-liked-${item.recipe_id}`}
+                        style={styles.alsoLikedCard}
+                        onPress={() => onOpenRecipeDetail?.(item.recipe_id)}
+                      >
+                        <Image
+                          source={{ uri: item.image_url || FALLBACK_RECIPE_IMAGE }}
+                          style={styles.alsoLikedImage}
+                        />
+                        <View style={styles.alsoLikedBody}>
+                          <Text style={styles.alsoLikedCardTitle} numberOfLines={2}>
+                            {item.title}
+                          </Text>
+                          {item.recommend_reason ? (
+                            <Text style={styles.alsoLikedReason} numberOfLines={2}>
+                              {item.recommend_reason}
+                            </Text>
+                          ) : null}
+                          <Text style={styles.alsoLikedMeta}>
+                            {Number(item.avg_rating || 0).toFixed(1)} ★ · {Number(item.cooking_time) || 0}p
+                          </Text>
+                        </View>
+                      </Pressable>
+                    ))}
+                  </ScrollView>
+                </View>
+              ) : null}
             </View>
           </View>
         </ScrollView>
@@ -3577,5 +3636,60 @@ const styles = StyleSheet.create({
     color: COLORS.white,
     fontSize: 14,
     fontWeight: '800',
+  },
+  alsoLikedSection: {
+    marginTop: 20,
+    paddingTop: 16,
+    borderTopWidth: 1,
+    borderTopColor: COLORS.borderSubtle,
+  },
+  alsoLikedHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: 10,
+  },
+  alsoLikedTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: COLORS.textHeading,
+  },
+  alsoLikedList: {
+    gap: 10,
+    paddingRight: 4,
+  },
+  alsoLikedCard: {
+    width: 158,
+    backgroundColor: COLORS.background,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: COLORS.borderSubtle,
+    overflow: 'hidden',
+  },
+  alsoLikedImage: {
+    width: '100%',
+    height: 92,
+    backgroundColor: COLORS.surfaceMuted,
+  },
+  alsoLikedBody: {
+    padding: 9,
+    gap: 4,
+  },
+  alsoLikedCardTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: COLORS.textHeading,
+    lineHeight: 17,
+  },
+  alsoLikedReason: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: COLORS.primaryDark || COLORS.primary,
+    lineHeight: 14,
+  },
+  alsoLikedMeta: {
+    fontSize: 11,
+    color: COLORS.textMuted,
+    fontWeight: '600',
   },
 });

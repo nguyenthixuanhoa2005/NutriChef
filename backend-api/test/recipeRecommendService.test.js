@@ -112,6 +112,58 @@ describe('recipeRecommendService', () => {
             await expect(recommendRecipesByIngredientIds(prismaMock, [1, 2])).rejects.toThrow('database unavailable');
             expect(prismaMock.$queryRaw).toHaveBeenCalledTimes(1);
         });
+
+        test('Ưu tiên món có điểm Collaborative Filtering cao hơn khi userId được truyền vào', async () => {
+            const mockRows = [
+                {
+                    recipe_id: 20,
+                    title: 'Món chưa được peer thích',
+                    match_count: BigInt(1),
+                    match_ratio: new Prisma.Decimal('0.5000'),
+                    avg_rating: new Prisma.Decimal('4.00'),
+                    total_calories: new Prisma.Decimal('300.00'),
+                },
+                {
+                    recipe_id: 30,
+                    title: 'Món C được peer cùng gu thích',
+                    match_count: BigInt(1),
+                    match_ratio: new Prisma.Decimal('0.5000'),
+                    avg_rating: new Prisma.Decimal('4.00'),
+                    total_calories: new Prisma.Decimal('300.00'),
+                },
+            ];
+
+            const prismaMock = {
+                user_preference: { findUnique: jest.fn().mockResolvedValue(null) },
+                favorite_recipe: {
+                    findMany: jest.fn().mockImplementation(async ({ where = {} } = {}) => {
+                        const allFavs = [
+                            { user_id: 1, recipe_id: 10, recipe: { dish_type: 'MAIN_DISH' } },
+                            { user_id: 2, recipe_id: 10, recipe: { dish_type: 'MAIN_DISH' } },
+                            { user_id: 2, recipe_id: 30, recipe: { dish_type: 'MAIN_DISH' } },
+                        ];
+                        return allFavs.filter((f) => {
+                            if (typeof where.user_id === 'number') return f.user_id === where.user_id;
+                            if (where.user_id?.in) return where.user_id.in.includes(f.user_id);
+                            if (where.user_id?.not !== undefined) {
+                                return f.user_id !== where.user_id.not && (!where.recipe_id?.in || where.recipe_id.in.includes(f.recipe_id));
+                            }
+                            return true;
+                        });
+                    }),
+                },
+                recommendation_log: { findMany: jest.fn().mockResolvedValue([]) },
+                $queryRaw: jest.fn().mockResolvedValue(mockRows),
+            };
+
+            const rows = await recommendRecipesByIngredientIds(prismaMock, [1], 1);
+
+            expect(rows[0].recipe_id).toBe(30);
+            expect(rows[0].similar_users_count).toBe(1);
+            expect(rows[0].collab_score).toBeGreaterThan(0);
+            expect(rows[0].is_personalized).toBe(true);
+            expect(rows[1].recipe_id).toBe(20);
+        });
     });
 
     describe('createRecipeRecommendHandler', () => {

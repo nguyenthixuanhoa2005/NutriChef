@@ -168,26 +168,44 @@ const authenticateAccessToken = async (req, res, next) => {
         }
 
         const userId = Number(payload.sub);
-        const user = Number.isInteger(userId) && userId > 0
-            ? await prisma.app_user.findUnique({
-                  where: { user_id: userId },
-                  select: {
-                      user_id: true,
-                      email: true,
-                      password_hash: true,
-                      full_name: true,
-                      avatar_url: true,
-                      status: true,
-                      equipped_title: true,
-                      two_factor_enabled: true,
-                      two_factor_secret: true,
-                      two_factor_temp_secret: true,
-                      password_updated_at: true,
-                      create_at: true,
-                      deleted_at: true,
-                  },
-              })
-            : null;
+        const sessionId = Number(payload.sid);
+        const hasValidUserId = Number.isInteger(userId) && userId > 0;
+        const hasValidSessionId = Number.isInteger(sessionId) && sessionId > 0;
+
+        const [user, activeSession] = await Promise.all([
+            hasValidUserId
+                ? prisma.app_user.findUnique({
+                      where: { user_id: userId },
+                      select: {
+                          user_id: true,
+                          email: true,
+                          password_hash: true,
+                          full_name: true,
+                          avatar_url: true,
+                          status: true,
+                          equipped_title: true,
+                          two_factor_enabled: true,
+                          two_factor_secret: true,
+                          two_factor_temp_secret: true,
+                          password_updated_at: true,
+                          create_at: true,
+                          deleted_at: true,
+                      },
+                  })
+                : Promise.resolve(null),
+            hasValidUserId && hasValidSessionId
+                ? prisma.refresh_token.findFirst({
+                      where: {
+                          token_id: sessionId,
+                          user_id: userId,
+                          is_revoked: false,
+                          expired_at: { gt: new Date() },
+                      },
+                      select: { token_id: true },
+                  })
+                : Promise.resolve(null),
+        ]);
+
         if (!user || user.status !== 'ACTIVE' || user.deleted_at) {
             return res.status(401).json({
                 status: 'error',
@@ -195,17 +213,7 @@ const authenticateAccessToken = async (req, res, next) => {
             });
         }
 
-        const sessionId = Number(payload.sid);
-        if (Number.isInteger(sessionId) && sessionId > 0) {
-            const activeSession = await prisma.refresh_token.findFirst({
-                where: {
-                    token_id: sessionId,
-                    user_id: userId,
-                    is_revoked: false,
-                    expired_at: { gt: new Date() },
-                },
-                select: { token_id: true },
-            });
+        if (hasValidSessionId) {
             if (!activeSession) {
                 return res.status(401).json({
                     status: 'error',

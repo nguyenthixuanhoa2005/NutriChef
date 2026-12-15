@@ -486,23 +486,22 @@ const addFavorite = async (req, res) => {
             return res.status(400).json({ error: 'ID công thức không hợp lệ' });
         }
 
-        const recipe = await prisma.recipe.findUnique({
-            where: { recipe_id: recipeId },
-            select: { recipe_id: true },
-        });
-        if (!recipe) {
-            return res.status(404).json({ error: 'Không tìm thấy công thức' });
+        try {
+            await prisma.favorite_recipe.createMany({
+                data: [
+                    {
+                        user_id: req.authUser.user_id,
+                        recipe_id: recipeId,
+                    },
+                ],
+                skipDuplicates: true,
+            });
+        } catch (insertError) {
+            if (insertError?.code === 'P2003') {
+                return res.status(404).json({ error: 'Không tìm thấy công thức' });
+            }
+            throw insertError;
         }
-
-        await prisma.favorite_recipe.createMany({
-            data: [
-                {
-                    user_id: req.authUser.user_id,
-                    recipe_id: recipeId,
-                },
-            ],
-            skipDuplicates: true,
-        });
 
         // Hook cập nhật thành tựu
         updateAchievementProgress(req.authUser.user_id, 'FAVORITE_COUNT').catch(console.error);

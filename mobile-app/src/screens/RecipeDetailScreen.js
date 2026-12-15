@@ -168,7 +168,7 @@ export default function RecipeDetailScreen({
   const [submittingFavorite, setSubmittingFavorite] = useState(false);
 
   const [ratings, setRatings] = useState(() => cachedEntry?.ratings || []);
-  const [alsoLikedRecipes, setAlsoLikedRecipes] = useState([]);
+  const [alsoLikedRecipes, setAlsoLikedRecipes] = useState(() => cachedEntry?.alsoLikedRecipes || []);
   const [userScore, setUserScore] = useState(5);
   const [userComment, setUserComment] = useState('');
   const [submittingRating, setSubmittingRating] = useState(false);
@@ -208,6 +208,7 @@ export default function RecipeDetailScreen({
   const musicSoundRef = useRef(null);
   const sfxPlayersRef = useRef(new Set());
   const mountedRef = useRef(true);
+  const fetchSeqRef = useRef(0);
   const lastHeroTapRef = useRef(0);
   const pulseAnim = useRef(new Animated.Value(1)).current;
   const heartBurstScale = useRef(new Animated.Value(0)).current;
@@ -353,53 +354,67 @@ export default function RecipeDetailScreen({
 
   const fetchRecipeDetail = useCallback(async () => {
     if (!recipeId) return;
+    const seq = ++fetchSeqRef.current;
     const cacheKey = String(recipeId);
     const existingCache = recipeDetailCache.get(cacheKey);
 
     try {
-      if (!existingCache?.recipe) {
+      if (existingCache?.recipe) {
+        setRecipe(existingCache.recipe);
+        setIsFavorite(Boolean(existingCache.isFavorite));
+        setRatings(existingCache.ratings || []);
+        setAlsoLikedRecipes(existingCache.alsoLikedRecipes || []);
+        setLoading(false);
+      } else {
         setLoading(true);
+        setAlsoLikedRecipes([]);
       }
       setActiveAnchorTab('overview');
-      setAlsoLikedRecipes([]);
       hasAutoStartedRef.current = false;
-      const data = await request(`/api/recipes/${recipeId}`);
-      if (!mountedRef.current) return;
+
+      // Bắn song song cả 4 request; tắt loading ngay khi chi tiết món ăn về.
+      const recipePromise = request(`/api/recipes/${recipeId}`);
+      const favoritePromise = !isGuest
+        ? authRequest(`/api/recipes/${recipeId}/favorite-status`)
+            .then((res) => Boolean(res?.isFavorite))
+            .catch(() => false)
+        : Promise.resolve(false);
+      const ratingsPromise = request(`/api/recipes/${recipeId}/ratings`).catch(() => null);
+      const alsoLikedPromise = (
+        isGuest
+          ? request(`/api/recipes/${recipeId}/also-liked?limit=8`)
+          : authRequest(`/api/recipes/${recipeId}/also-liked?limit=8`).catch(() =>
+              request(`/api/recipes/${recipeId}/also-liked?limit=8`)
+            )
+      ).catch(() => null);
+
+      const data = await recipePromise;
+      if (!mountedRef.current || seq !== fetchSeqRef.current) return;
 
       const nextRecipe = data?.recipe || null;
       setRecipe(nextRecipe);
+      setLoading(false);
 
-      let nextFavorite = false;
-      if (!isGuest) {
-        try {
-          const favoriteStatus = await authRequest(`/api/recipes/${recipeId}/favorite-status`);
-          nextFavorite = Boolean(favoriteStatus?.isFavorite);
-        } catch {
-          nextFavorite = false;
-        }
-      }
-      if (!mountedRef.current) return;
+      const [nextFavorite, ratingsData, alsoLikedData] = await Promise.all([
+        favoritePromise,
+        ratingsPromise,
+        alsoLikedPromise,
+      ]);
+      if (!mountedRef.current || seq !== fetchSeqRef.current) return;
+
       setIsFavorite(nextFavorite);
+      const nextRatings = ratingsData
+        ? ratingsData?.ratings || []
+        : existingCache?.ratings || [];
+      if (ratingsData) {
+        setRatings(nextRatings);
+      }
 
-      const ratingsData = await request(`/api/recipes/${recipeId}/ratings`);
-      if (!mountedRef.current) return;
-      const nextRatings = ratingsData?.ratings || [];
-      setRatings(nextRatings);
-
-      // Item-based CF: "Người thích món này cũng thích"
-      try {
-        const alsoLikedData = isGuest
-          ? await request(`/api/recipes/${recipeId}/also-liked?limit=8`)
-          : await authRequest(`/api/recipes/${recipeId}/also-liked?limit=8`).catch(() =>
-              request(`/api/recipes/${recipeId}/also-liked?limit=8`)
-            );
-        if (mountedRef.current) {
-          setAlsoLikedRecipes(Array.isArray(alsoLikedData?.recipes) ? alsoLikedData.recipes : []);
-        }
-      } catch {
-        if (mountedRef.current) {
-          setAlsoLikedRecipes([]);
-        }
+      const nextAlsoLiked = Array.isArray(alsoLikedData?.recipes)
+        ? alsoLikedData.recipes
+        : existingCache?.alsoLikedRecipes || [];
+      if (alsoLikedData) {
+        setAlsoLikedRecipes(nextAlsoLiked);
       }
 
       if (nextRecipe) {
@@ -407,10 +422,11 @@ export default function RecipeDetailScreen({
           recipe: nextRecipe,
           isFavorite: nextFavorite,
           ratings: nextRatings,
+          alsoLikedRecipes: nextAlsoLiked,
         });
       }
     } catch (error) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || seq !== fetchSeqRef.current) return;
       if (!existingCache?.recipe) {
         Alert.alert(
           'Không thể tải công thức',
@@ -419,7 +435,7 @@ export default function RecipeDetailScreen({
         setRecipe(null);
       }
     } finally {
-      if (mountedRef.current) {
+      if (mountedRef.current && seq === fetchSeqRef.current) {
         setLoading(false);
       }
     }

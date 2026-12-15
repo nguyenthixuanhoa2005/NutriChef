@@ -69,84 +69,53 @@ const recommendRecipesByIngredientIds = async (prismaClient, ingredientIds, user
         throw error;
     }
 
-    // 1. Lấy preference, lịch sử yêu thích và điểm Collaborative Filtering nếu có userId
-    let preference = null;
-    const favoriteIds = new Set();
-    const preferredDishTypes = new Set();
-    let collabScoreMap = new Map();
-    if (userId) {
-        if (prismaClient.user_preference?.findUnique) {
-            preference = await prismaClient.user_preference.findUnique({
-                where: { user_id: Number(userId) },
-            });
-        }
-        if (prismaClient.favorite_recipe?.findMany) {
-            const favs = await prismaClient.favorite_recipe.findMany({
-                where: { user_id: Number(userId) },
-                select: {
-                    recipe_id: true,
-                    recipe: { select: { dish_type: true } },
-                },
-            });
-            favs.forEach((f) => {
-                if (f.recipe_id) favoriteIds.add(Number(f.recipe_id));
-                const dt = String(f.recipe?.dish_type || '').trim().toLowerCase();
-                if (dt) preferredDishTypes.add(dt);
-            });
-        }
-        if (prismaClient.meal_plan_item?.findMany) {
-            const cooked = await prismaClient.meal_plan_item.findMany({
-                where: {
-                    is_cooked: true,
-                    recipe_id: { not: null },
-                    meal_plan: { user_id: Number(userId) },
-                },
-                select: {
-                    recipe_id: true,
-                    recipe: { select: { dish_type: true } },
-                },
-                take: 30,
-            });
-            cooked.forEach((c) => {
-                const dt = String(c.recipe?.dish_type || '').trim().toLowerCase();
-                if (dt) preferredDishTypes.add(dt);
-            });
-        }
+    // 1. Chạy song song: lấy context cá nhân hóa (preference, favorite, đã nấu, CF, log gần đây) và query món theo nguyên liệu
+    const uid = userId ? Number(userId) : null;
 
-        try {
-            const collabResult = await computeCollaborativeScoresForUser(
-                prismaClient,
-                Number(userId),
-                { includeInteracted: false }
-            );
-            collabScoreMap = collabResult.candidateScores;
-        } catch {
-            collabScoreMap = new Map();
-        }
-    }
+    const preferencePromise = uid && prismaClient.user_preference?.findUnique
+        ? prismaClient.user_preference.findUnique({ where: { user_id: uid } })
+        : Promise.resolve(null);
 
-    // 2. Lấy danh sách recipe_id user đã thấy gần đây (tránh lặp)
-    let seenRecipeIds = new Set();
-    if (userId && prismaClient.recommendation_log?.findMany) {
-        const recentLogs = await prismaClient.recommendation_log.findMany({
-            where: { user_id: Number(userId) },
+    const favsPromise = uid && prismaClient.favorite_recipe?.findMany
+        ? prismaClient.favorite_recipe.findMany({
+            where: { user_id: uid },
+            select: {
+                recipe_id: true,
+                recipe: { select: { dish_type: true } },
+            },
+        })
+        : Promise.resolve([]);
+
+    const cookedPromise = uid && prismaClient.meal_plan_item?.findMany
+        ? prismaClient.meal_plan_item.findMany({
+            where: {
+                is_cooked: true,
+                recipe_id: { not: null },
+                meal_plan: { user_id: uid },
+            },
+            select: {
+                recipe_id: true,
+                recipe: { select: { dish_type: true } },
+            },
+            take: 30,
+        })
+        : Promise.resolve([]);
+
+    const collabPromise = uid
+        ? computeCollaborativeScoresForUser(prismaClient, uid, { includeInteracted: false })
+            .catch(() => ({ candidateScores: new Map() }))
+        : Promise.resolve({ candidateScores: new Map() });
+
+    const recentLogsPromise = uid && prismaClient.recommendation_log?.findMany
+        ? prismaClient.recommendation_log.findMany({
+            where: { user_id: uid },
             orderBy: { created_at: 'desc' },
             take: 5,
             select: { result: true },
-        });
-        for (const log of recentLogs) {
-            const result = log.result;
-            if (Array.isArray(result)) {
-                result.forEach((r) => {
-                    const id = Number(r?.recipe_id);
-                    if (id > 0) seenRecipeIds.add(id);
-                });
-            }
-        }
-    }
+        })
+        : Promise.resolve([]);
 
-    // 3. Query: ingredient match + avg rating trong 1 lần
-    const rows = await prismaClient.$queryRaw`
+    const rowsPromise = prismaClient.$queryRaw`
         SELECT
             r.recipe_id,
             r.title,
@@ -189,6 +158,40 @@ const recommendRecipesByIngredientIds = async (prismaClient, ingredientIds, user
             r.dish_type, r.image_url, r.total_calories, r.cooking_time, r.difficulty, r.status
         LIMIT 60
     `;
+
+    const [preference, favs, cooked, collabResult, recentLogs, rows] = await Promise.all([
+        preferencePromise,
+        favsPromise,
+        cookedPromise,
+        collabPromise,
+        recentLogsPromise,
+        rowsPromise,
+    ]);
+
+    const favoriteIds = new Set();
+    const preferredDishTypes = new Set();
+    (favs || []).forEach((f) => {
+        if (f.recipe_id) favoriteIds.add(Number(f.recipe_id));
+        const dt = String(f.recipe?.dish_type || '').trim().toLowerCase();
+        if (dt) preferredDishTypes.add(dt);
+    });
+    (cooked || []).forEach((c) => {
+        const dt = String(c.recipe?.dish_type || '').trim().toLowerCase();
+        if (dt) preferredDishTypes.add(dt);
+    });
+
+    const collabScoreMap = collabResult?.candidateScores || new Map();
+
+    const seenRecipeIds = new Set();
+    for (const log of recentLogs || []) {
+        const result = log.result;
+        if (Array.isArray(result)) {
+            result.forEach((r) => {
+                const id = Number(r?.recipe_id);
+                if (id > 0) seenRecipeIds.add(id);
+            });
+        }
+    }
 
     let results = normalizePrismaResult(rows);
 

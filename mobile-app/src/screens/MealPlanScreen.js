@@ -1002,7 +1002,7 @@ export default function MealPlanScreen({
     if (isActive) {
       loadSyncPrepAndShopping();
     }
-  }, [isActive, refreshTrigger, selectedDate, loadSyncPrepAndShopping]);
+  }, [isActive, refreshTrigger, loadSyncPrepAndShopping]);
 
   useEffect(() => { fetchWeek(weekStart); }, [weekStart, refreshTrigger, fetchWeek]);
   useEffect(() => { fetchFavMealSets(); fetchFavRecipes(); }, [fetchFavMealSets, fetchFavRecipes]);
@@ -1081,9 +1081,13 @@ export default function MealPlanScreen({
     () =>
       PanResponder.create({
         onMoveShouldSetPanResponder: (_evt, gestureState) =>
-          Math.abs(gestureState.dx) > 24 &&
-          Math.abs(gestureState.dx) > Math.abs(gestureState.dy) * 1.4,
+          Math.abs(gestureState.dx) > 28 &&
+          Math.abs(gestureState.dx) > Math.abs(gestureState.dy) * 1.6,
+        onPanResponderTerminationRequest: () => true,
         onPanResponderRelease: (_evt, gestureState) => {
+          if (Math.abs(gestureState.dx) <= Math.abs(gestureState.dy) * 1.4) {
+            return;
+          }
           if (gestureState.dx <= -48) {
             swipeHandlersRef.current.onNext();
           } else if (gestureState.dx >= 48) {
@@ -1578,7 +1582,6 @@ export default function MealPlanScreen({
               style={{ flex: 1 }}
               contentContainerStyle={ss.dayContent}
               showsVerticalScrollIndicator={false}
-              {...weekSwipeResponder.panHandlers}
             >
               {/* Date header + reminder */}
               <View style={ss.dayHeader}>

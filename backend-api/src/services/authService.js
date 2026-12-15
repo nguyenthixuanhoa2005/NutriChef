@@ -76,8 +76,50 @@ const ensureUserRoleAssigned = async (userId, roleName) => {
     });
 };
 
+const getActivePremium = async (userId) => {
+    if (!prisma.user_premium_history?.findFirst) {
+        return null;
+    }
+
+    const activePremium = await prisma.user_premium_history.findFirst({
+        where: {
+            user_id: Number(userId),
+            end_date: { gt: new Date() },
+        },
+        include: {
+            premium_plan: {
+                select: { plan_name: true },
+            },
+        },
+        orderBy: { end_date: 'desc' },
+    });
+
+    if (!activePremium) {
+        return null;
+    }
+
+    return {
+        planName: activePremium.premium_plan?.plan_name || null,
+        expiryDate: activePremium.end_date,
+    };
+};
+
+const buildAuthenticatedUser = async (row) => {
+    const [roles, premium] = await Promise.all([
+        getUserRoles(row.user_id),
+        getActivePremium(row.user_id),
+    ]);
+    const user = sanitizeUser(row, roles);
+    if (premium) {
+        user.premium = premium;
+    }
+    return user;
+};
+
 module.exports = {
     sanitizeUser,
     getUserRoles,
+    getActivePremium,
+    buildAuthenticatedUser,
     ensureUserRoleAssigned,
 };

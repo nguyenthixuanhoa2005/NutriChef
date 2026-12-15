@@ -2,6 +2,7 @@ import React, { useEffect, useState, useCallback, useRef } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  AppState,
   Dimensions,
   Image,
   Modal,
@@ -112,10 +113,12 @@ export default function UserUpgradeScreen({
   const [showQR, setShowQR] = useState(false);
   const [showSuccessModal, setShowSuccessModal] = useState(false);
   const [currentPayment, setCurrentPayment] = useState(null);
+  const [checkingStatus, setCheckingStatus] = useState(false);
   const [timeLeft, setCountdown] = useState(600);
   const timerRef = useRef(null);
   const pollingRef = useRef(null);
   const successModalTimerRef = useRef(null);
+  const paymentCompletedRef = useRef(false);
 
   useEffect(() => () => {
     clearInterval(timerRef.current);
@@ -166,26 +169,68 @@ export default function UserUpgradeScreen({
     }
   }, [fetchProfile, isActive]);
 
+  const hasPendingPayment = Boolean(
+    currentPayment?.payment_id &&
+    currentPayment?.status !== 'SUCCESS' &&
+    !showSuccessModal
+  );
+
+  const handlePaymentSuccess = useCallback(() => {
+    if (paymentCompletedRef.current) {
+      return;
+    }
+    paymentCompletedRef.current = true;
+    clearInterval(timerRef.current);
+    clearInterval(pollingRef.current);
+    setShowQR(false);
+    setCurrentPayment((prev) => (prev ? { ...prev, status: 'SUCCESS' } : prev));
+    fetchProfile();
+    clearTimeout(successModalTimerRef.current);
+    // Defer presenting the second modal so iOS finishes dismissing the QR modal cleanly.
+    successModalTimerRef.current = setTimeout(() => {
+      setShowSuccessModal(true);
+    }, 320);
+  }, [fetchProfile]);
+
+  const checkPaymentStatusOnce = useCallback(async (paymentId, { notifyIfPending = false } = {}) => {
+    if (!paymentId || paymentCompletedRef.current) {
+      return false;
+    }
+
+    try {
+      const res = await authRequest(`/api/payments/${paymentId}/status`);
+      if (res.payment?.status === 'SUCCESS') {
+        handlePaymentSuccess();
+        return true;
+      }
+      if (notifyIfPending) {
+        Alert.alert(
+          'Đang chờ xác nhận',
+          'Hệ thống chưa nhận được tín hiệu chuyển khoản. Nếu bạn vừa chuyển xong, vui lòng đợi vài giây rồi thử lại.'
+        );
+      }
+    } catch (e) {
+      console.warn('⚠️ Lỗi Polling:', e.message);
+      if (notifyIfPending) {
+        Alert.alert('Thông báo', getFriendlyErrorMessage(e, 'Không thể kiểm tra trạng thái thanh toán lúc này.'));
+      }
+    }
+    return false;
+  }, [handlePaymentSuccess]);
+
   useEffect(() => {
-    if (showQR && timeLeft > 0) {
+    if (hasPendingPayment && timeLeft > 0) {
       timerRef.current = setInterval(() => {
-        setCountdown((prev) => prev - 1);
+        setCountdown((prev) => (prev > 0 ? prev - 1 : 0));
       }, 1000);
     }
     return () => clearInterval(timerRef.current);
-  }, [showQR, timeLeft > 0]);
+  }, [hasPendingPayment, timeLeft > 0]);
 
   useEffect(() => {
-    if (showQR && currentPayment?.payment_id) {
-      pollingRef.current = setInterval(async () => {
-        try {
-          const res = await authRequest(`/api/payments/${currentPayment.payment_id}/status`);
-          if (res.payment?.status === 'SUCCESS') {
-            handlePaymentSuccess();
-          }
-        } catch (e) {
-          console.warn('⚠️ Lỗi Polling:', e.message);
-        }
+    if (hasPendingPayment && timeLeft > 0 && currentPayment?.payment_id) {
+      pollingRef.current = setInterval(() => {
+        checkPaymentStatusOnce(currentPayment.payment_id);
       }, 3000);
     }
 
@@ -194,33 +239,49 @@ export default function UserUpgradeScreen({
         clearInterval(pollingRef.current);
       }
     };
-  }, [showQR, currentPayment?.payment_id]);
+  }, [hasPendingPayment, timeLeft > 0, currentPayment?.payment_id, checkPaymentStatusOnce]);
 
   useEffect(() => {
-    if (showQR && timeLeft === 0) {
+    if (!hasPendingPayment || !currentPayment?.payment_id) {
+      return undefined;
+    }
+
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        checkPaymentStatusOnce(currentPayment.payment_id);
+      }
+    });
+    return () => sub.remove();
+  }, [hasPendingPayment, currentPayment?.payment_id, checkPaymentStatusOnce]);
+
+  useEffect(() => {
+    if (hasPendingPayment && timeLeft === 0) {
       setShowQR(false);
+      setCurrentPayment(null);
       Alert.alert(
         '⚠️ Thanh toán thất bại',
         'Thời gian thanh toán đã hết hạn. Vui lòng thực hiện lại nếu bạn vẫn muốn nâng cấp tài khoản.',
         [{ text: 'Đóng' }]
       );
     }
-  }, [timeLeft, showQR]);
-
-  const handlePaymentSuccess = () => {
-    clearInterval(timerRef.current);
-    clearInterval(pollingRef.current);
-    setShowQR(false);
-    clearTimeout(successModalTimerRef.current);
-    // Defer presenting the second modal so iOS finishes dismissing the QR modal cleanly.
-    successModalTimerRef.current = setTimeout(() => {
-      setShowSuccessModal(true);
-    }, 320);
-  };
+  }, [timeLeft, hasPendingPayment]);
 
   const handleCloseSuccess = () => {
     setShowSuccessModal(false);
+    setCurrentPayment(null);
     fetchProfile();
+  };
+
+  const handleManualCheckPayment = async () => {
+    if (!currentPayment?.payment_id || checkingStatus) {
+      return;
+    }
+    try {
+      setCheckingStatus(true);
+      await checkPaymentStatusOnce(currentPayment.payment_id, { notifyIfPending: true });
+    } finally {
+      setCheckingStatus(false);
+    }
   };
 
   const formatTime = (seconds) => {
@@ -243,6 +304,7 @@ export default function UserUpgradeScreen({
       });
 
       if (response.status === 'success') {
+        paymentCompletedRef.current = false;
         setCurrentPayment(response.payment);
         setCountdown(600);
         setShowQR(true);
@@ -337,6 +399,31 @@ export default function UserUpgradeScreen({
             ))}
           </View>
         )}
+
+        {!user?.premium && hasPendingPayment && !showQR ? (
+          <View style={styles.pendingBanner}>
+            <View style={styles.pendingBannerHeader}>
+              <ActivityIndicator size="small" color={COLORS.primary} />
+              <Text style={styles.pendingBannerTitle}>
+                Đang chờ xác nhận giao dịch {currentPayment?.internal_reference} ({formatTime(timeLeft)})
+              </Text>
+            </View>
+            <View style={styles.pendingBannerActions}>
+              <Pressable onPress={() => setShowQR(true)} style={styles.pendingActionOutline}>
+                <Text style={styles.pendingActionOutlineText}>Mở lại mã QR</Text>
+              </Pressable>
+              <Pressable
+                onPress={handleManualCheckPayment}
+                disabled={checkingStatus}
+                style={styles.pendingActionSolid}
+              >
+                <Text style={styles.pendingActionSolidText}>
+                  {checkingStatus ? 'Đang kiểm tra...' : 'Kiểm tra ngay'}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        ) : null}
 
         {!user?.premium ? (
           <View style={styles.footer}>
@@ -644,5 +731,55 @@ const styles = StyleSheet.create({
   },
   successBtn: {
     backgroundColor: COLORS.text,
+  },
+  pendingBanner: {
+    marginTop: 18,
+    padding: 14,
+    borderRadius: 18,
+    backgroundColor: COLORS.primarySoft,
+    borderWidth: 1,
+    borderColor: COLORS.primaryBorder || COLORS.border,
+    gap: 12,
+  },
+  pendingBannerHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  pendingBannerTitle: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '700',
+    color: COLORS.textHeading || COLORS.text,
+  },
+  pendingBannerActions: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  pendingActionOutline: {
+    flex: 1,
+    paddingVertical: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: COLORS.primary,
+    alignItems: 'center',
+    backgroundColor: COLORS.surface,
+  },
+  pendingActionOutlineText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: COLORS.primary,
+  },
+  pendingActionSolid: {
+    flex: 1,
+    paddingVertical: 10,
+    borderRadius: 12,
+    alignItems: 'center',
+    backgroundColor: COLORS.primary,
+  },
+  pendingActionSolidText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: COLORS.white,
   },
 });

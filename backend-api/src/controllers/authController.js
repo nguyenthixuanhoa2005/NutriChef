@@ -8,7 +8,7 @@ const QRCode = require('qrcode');
 const { prisma } = require('../config/db');
 const AppError = require('../errors/AppError');
 const { issueTokenPair, verifyPassword } = require('../middlewares/auth');
-const { sanitizeUser, getUserRoles, ensureUserRoleAssigned } = require('../services/authService');
+const { sanitizeUser, getUserRoles, buildAuthenticatedUser, ensureUserRoleAssigned } = require('../services/authService');
 const { ensureAuthSecurityReady } = require('../services/dbSetupService');
 const { sendOtpEmail } = require('../services/emailService');
 const {
@@ -584,11 +584,13 @@ const login = async (req, res) => {
             failureReason: null,
         });
 
-        const tokens = await issueTokenPair(user, req);
-        const roles = await getUserRoles(user.user_id);
+        const [tokens, authenticatedUser] = await Promise.all([
+            issueTokenPair(user, req),
+            buildAuthenticatedUser(user),
+        ]);
         return res.json({
             status: 'success',
-            user: sanitizeUser(user, roles),
+            user: authenticatedUser,
             ...(anomaly.isAnomalous ? { securityAlert: anomaly.alertMessage } : {}),
             ...tokens,
         });
@@ -712,15 +714,17 @@ const refresh = async (req, res) => {
         const fallbackPrivateIp =
             tokenRow.ip_address && isPrivateIp(tokenRow.ip_address) ? tokenRow.ip_address : null;
 
-        const tokens = await issueTokenPair(user, req, {
-            fallbackDeviceId,
-            fallbackDeviceInfo,
-            fallbackPrivateIp,
-        });
-        const roles = await getUserRoles(user.user_id);
+        const [tokens, authenticatedUser] = await Promise.all([
+            issueTokenPair(user, req, {
+                fallbackDeviceId,
+                fallbackDeviceInfo,
+                fallbackPrivateIp,
+            }),
+            buildAuthenticatedUser(user),
+        ]);
         return res.json({
             status: 'success',
-            user: sanitizeUser(user, roles),
+            user: authenticatedUser,
             ...tokens,
         });
     } catch (error) {
@@ -880,12 +884,14 @@ const socialGoogle = async (req, res) => {
             return res.json(approvalPending);
         }
 
-        const tokens = await issueTokenPair(user, req);
-        const roles = await getUserRoles(user.user_id);
+        const [tokens, authenticatedUser] = await Promise.all([
+            issueTokenPair(user, req),
+            buildAuthenticatedUser(user),
+        ]);
         return res.json({
             status: 'success',
             provider,
-            user: sanitizeUser(user, roles),
+            user: authenticatedUser,
             ...tokens,
         });
     } catch (error) {
@@ -900,29 +906,7 @@ const socialGoogle = async (req, res) => {
 // GET /api/auth/me
 const getMe = async (req, res) => {
     try {
-        const roles = await getUserRoles(req.authUser.user_id);
-
-        // Lấy thông tin gói Premium hiện tại (nếu có)
-        const activePremium = await prisma.user_premium_history.findFirst({
-            where: {
-                user_id: req.authUser.user_id,
-                end_date: { gt: new Date() },
-            },
-            include: {
-                premium_plan: {
-                    select: { plan_name: true },
-                },
-            },
-            orderBy: { end_date: 'desc' },
-        });
-
-        const user = sanitizeUser(req.authUser, roles);
-        if (activePremium) {
-            user.premium = {
-                planName: activePremium.premium_plan?.plan_name || null,
-                expiryDate: activePremium.end_date,
-            };
-        }
+        const user = await buildAuthenticatedUser(req.authUser);
 
         return res.json({
             status: 'success',
@@ -1002,11 +986,13 @@ const verifyLoginOtp = async (req, res) => {
         failureReason: null,
     });
 
-    const tokens = await issueTokenPair(user, req);
-    const roles = await getUserRoles(user.user_id);
+    const [tokens, authenticatedUser] = await Promise.all([
+        issueTokenPair(user, req),
+        buildAuthenticatedUser(user),
+    ]);
     return res.json({
         status: 'success',
-        user: sanitizeUser(user, roles),
+        user: authenticatedUser,
         ...(anomaly.isAnomalous ? { securityAlert: anomaly.alertMessage } : {}),
         ...tokens,
     });
@@ -1612,11 +1598,13 @@ const getLoginApprovalStatus = async (req, res) => {
             failureReason: null,
         });
 
-        const tokens = await issueTokenPair(user, req);
-        const roles = await getUserRoles(user.user_id);
+        const [tokens, authenticatedUser] = await Promise.all([
+            issueTokenPair(user, req),
+            buildAuthenticatedUser(user),
+        ]);
         return res.json({
             status: 'approved',
-            user: sanitizeUser(user, roles),
+            user: authenticatedUser,
             ...(anomaly.isAnomalous ? { securityAlert: anomaly.alertMessage } : {}),
             ...tokens,
         });
